@@ -1,4 +1,6 @@
-# EXA 0.6 — Exchange Architecture (Exist)
+# EXA 0.7 — Exchange Architecture (Exist)
+
+EXA 0.7 adds first-class ordered bulk structural batches, native batch rule groups, exact-handle deduplication and tiled execution. See [BATCHING.md](BATCHING.md) and run `batch.exa`.
 
 EXA 0.6 adds parallel x64 Strand compilation/execution and ordered parallel Depth. See [PARALLEL.md](PARALLEL.md) and run `parallel.exa`.
 
@@ -35,7 +37,7 @@ g++ -std=c++17 -O3 -pthread -Wall -Wextra -Wpedantic main.cpp -o exa
 
 No external libraries or separate compiler processes are required. Native generation uses Win64 and Linux System V x64 ABIs. Other platforms use the bytecode fallback. The native compiler can be disabled explicitly with `cmake -S . -B build -DEXA_ENABLE_NATIVE=OFF` (or `-DEXA_DISABLE_NATIVE` for direct GCC builds). The Win64 calling convention was exercised under GCC on Linux using `-DEXA_TEST_WIN64_ABI` (MS ABI simulation), including native calls and grouped dispatch. Actual Windows OS allocation APIs and the MSVC build were not executed here.
 
-The default benchmark covers 1,000,000 Rule 110 transitions, 100,000 stack transactions, 20,000 normalizations of a 32-rule chain, sparse/dense wakeups of 2,048 parked coroutines, up to 128 deep structural comparisons on 1, 2 and 4 worker lanes, plus native compilation/execution and parallel structural/generative Depth benchmarks. A numeric argument changes the first workload (1–20 million); the other workloads are capped at 100,000, 20,000 and 2,048 respectively. `--test` runs correctness tests without timing. `--run` selects the adaptive backend by default, `--bytecode` forces portable compiled rules, and `--interpret` forces the reference tree interpreter.
+The default benchmark covers 1,000,000 Rule 110 transitions, 100,000 stack transactions, 20,000 normalizations of a 32-rule chain, sparse/dense wakeups of 2,048 parked coroutines, up to 128 deep structural comparisons on 1, 2 and 4 worker lanes, plus native compilation/execution, parallel structural/generative Depth and bulk batches (up to 100,000 items). A numeric argument changes the first workload (1–20 million); the other workloads are capped at 100,000, 20,000 and 2,048 respectively. `--test` runs correctness tests without timing. `--run` selects the native/JIT backend by default, `--bytecode` forces portable compiled rules, and `--interpret` forces the reference tree interpreter.
 
 ## Programming model (unchanged)
 

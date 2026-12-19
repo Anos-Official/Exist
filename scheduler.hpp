@@ -248,8 +248,8 @@ struct Frontier {
         release_timers();clean_ready();clean_timers();
         return {turns,tick,ready.empty()&&timers.empty()};
     }
-    size_t collect(){
-        std::vector<Id> roots;roots.reserve(tasks.size());
+    size_t collect(std::vector<Id> roots={}){
+        roots.reserve(roots.size()+tasks.size());
         for(const auto& t:tasks)if(t.continuation!=NONE)roots.push_back(t.continuation);
         return slots.collect(std::move(roots));
     }

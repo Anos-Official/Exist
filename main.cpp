@@ -431,6 +431,7 @@ struct Slots {
 #include "strand.hpp"
 #include "scheduler.hpp"
 #include "depth.hpp"
+#include "batch.hpp"
 void check(bool ok,const char* name){if(!ok)throw std::runtime_error(std::string("FAIL: ")+name);std::cout<<"PASS: "<<name<<'\n';}
 // Compile a Turing transition. The two lists store nearest cells first.
 void transition(Engine& e,const std::string& q,const std::string& read,const std::string& next,const std::string& write,char direction){
@@ -684,6 +685,7 @@ void chain_benchmark(size_t repeats){
 #include "scheduler_tests.hpp"
 #include "concurrency_tests.hpp"
 #include "parallel_tests.hpp"
+#include "batch_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct Parser {
     Arena& a; const std::string& line; size_t pos=0;
@@ -699,7 +701,7 @@ struct Parser {
 };
 void run_file(const std::string& path,Backend backend=Backend::Native){
     std::ifstream in(path);if(!in)throw std::runtime_error("cannot open "+path);
-    Arena a;Engine e(a,backend);Slots slots{e,{}};Frontier frontier(slots);std::string line;size_t n=0;
+    Arena a;Engine e(a,backend);Slots slots{e,{}};Frontier frontier(slots);Batches batches(e);std::string line;size_t n=0;
     while(std::getline(in,line)){++n;Parser p(a,line);p.ws();if(p.pos==line.size()||line[p.pos]=='#')continue;
         try{auto command=p.name();if(command=="rule"){auto lhs=p.expr();if(!p.eat("=>"))throw std::runtime_error("expected =>");auto rhs=p.expr();p.end();e.add(std::move(lhs),std::move(rhs));frontier.rule_added();}
         else if(command=="run"||command=="step"){auto expr=p.expr();p.end();auto root=p.ground(expr);auto result=command=="run"?e.normalize(root):e.step(root).value_or(root);std::cout<<a.show(result)<<'\n';}
@@ -719,6 +721,45 @@ void run_file(const std::string& path,Backend backend=Backend::Native){
             if(used!=value.size()||count<1||count>8)throw std::runtime_error("workers must be 1..8");
             p.end();frontier.workers(static_cast<size_t>(count));
         }
+        else if(command=="batch"||command=="batchrepeat"){
+            auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");
+            std::vector<Id> items;
+            if(command=="batchrepeat"){
+                auto n=p.name();size_t used=0;auto count=std::stoull(n,&used);
+                if(used!=n.size()||count>BatchExecutor::MAX_ITEMS)throw std::runtime_error("invalid batch count");
+                auto item=p.ground(p.expr());items.assign(static_cast<size_t>(count),item);
+            }else{
+                if(!p.eat("["))throw std::runtime_error("expected [");
+                if(!p.eat("]")){do{
+                    if(items.size()==BatchExecutor::MAX_ITEMS)throw std::runtime_error("batch item budget exceeded");
+                    items.push_back(p.ground(p.expr()));
+                }while(p.eat(","));if(!p.eat("]"))throw std::runtime_error("expected ]");}
+            }
+            p.end();batches.set(name,std::move(items));
+        }
+        else if(command=="batchapply"){
+            auto name=p.name(),dest=name;p.ws();
+            if(p.pos<p.line.size()&&p.line[p.pos]!='#'){if(p.name()!="into")throw std::runtime_error("expected into");dest=p.name();}
+            p.end();batches.apply(name,dest,frontier.pool().lanes);std::cout<<batches.stats()<<'\n';
+        }
+        else if(command=="batchpush"||command=="batchpushslot"){
+            auto name=p.name();auto item=command=="batchpush"?p.ground(p.expr()):slots.get(p.name());p.end();batches.push(name,item);
+        }
+        else if(command=="batchget"){
+            auto name=p.name(),n=p.name();size_t used=0;auto index=std::stoull(n,&used);
+            if(used!=n.size()||index>=batches.get(name).size())throw std::runtime_error("batch index out of range");
+            if(p.name()!="into")throw std::runtime_error("expected into");
+            auto dest=p.name();p.end();slots.set(dest,batches.get(name)[static_cast<size_t>(index)]);
+        }
+        else if(command=="batchshow"){
+            auto name=p.name();size_t limit=32;p.ws();
+            if(p.pos<p.line.size()&&p.line[p.pos]!='#'){auto n=p.name();size_t used=0;auto count=std::stoull(n,&used);
+                if(used!=n.size()||count>BatchExecutor::MAX_ITEMS)throw std::runtime_error("invalid batch display count");
+                limit=static_cast<size_t>(count);}
+            p.end();std::cout<<batches.describe(name,limit)<<'\n';
+        }
+        else if(command=="batchdrop"){auto name=p.name();p.end();batches.drop(name);}
+        else if(command=="batchstats"){p.end();std::cout<<batches.stats()<<'\n';}
         else if(command=="depth"||command=="depthslot"){
             Depth depth(e,frontier.worker_limit>1?&frontier.pool().lanes:nullptr);std::string name;Id root=NONE;
             if(command=="depthslot")name=p.name();else root=p.ground(p.expr());
@@ -754,7 +795,7 @@ void run_file(const std::string& path,Backend backend=Backend::Native){
         }
         else if(command=="frontier"){p.end();std::cout<<frontier.summary()<<'\n';}
         else if(command=="tasks"){p.end();for(size_t i=0;i<frontier.tasks.size();++i)if(!frontier.tasks[i].name.empty())std::cout<<frontier.describe(i)<<'\n';}
-        else if(command=="collect"){p.end();std::cout<<"reclaimed "<<frontier.collect()<<" nodes; live "<<a.live()<<'\n';}
+        else if(command=="collect"){p.end();std::cout<<"reclaimed "<<frontier.collect(batches.roots())<<" nodes; live "<<a.live()<<'\n';}
         else throw std::runtime_error("unknown EXA command");}
         catch(const std::exception& error){throw std::runtime_error(path+":"+std::to_string(n)+": "+error.what());}
     }
@@ -762,6 +803,6 @@ void run_file(const std::string& path,Backend backend=Backend::Native){
 int main(int argc,char** argv){try{
     if(argc==3&&(std::string(argv[1])=="--run"||std::string(argv[1])=="--interpret"||std::string(argv[1])=="--bytecode")){run_file(argv[2],std::string(argv[1])=="--run"?Backend::Native:std::string(argv[1])=="--bytecode"?Backend::Compiled:Backend::Interpreted);return 0;}
     if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--bytecode file|--interpret file]");
-    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
-    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);
+    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

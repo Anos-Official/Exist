@@ -1,0 +1,224 @@
+#pragma once
+// Flat bulk data, independent of Frontier task metadata. Each item receives
+// exactly one ordered root rewrite. Immutable identical inputs share a result.
+struct BatchStats {
+    size_t items=0,unique=0,matched=0,tiles=0,native_calls=0,native_chunks=0;
+};
+class BatchExecutor {
+    Engine& e;
+    static constexpr size_t CHUNK=16,MAX_NATIVE_RULES=512,MAX_GROUPS=128;
+    static constexpr size_t TILE=256,BLOCK=8192;
+    struct Group {
+        std::vector<size_t> rules;
+        // Chunks of contiguous source-priority rules.
+        std::vector<std::unique_ptr<NativeProgram>> native;
+        bool attempted=false;
+    };
+    std::unordered_map<uint32_t,std::unique_ptr<Group>> groups;
+    size_t revision=SIZE_MAX,native_cache_chunks=0,native_cache_bytes=0;
+    struct Item {Id root,result=NONE;const Group* group=nullptr;bool matched=false;};
+    struct Tile {
+        std::vector<Node> staged;
+        std::exception_ptr error;
+        size_t calls=0;
+    };
+    Group make_group(const Node& n)const{
+        Group g;
+        const auto* bucket=e.lookup(n.tag,n.arity);
+        if(e.wildcards.empty()){if(bucket)g.rules=*bucket;return g;}
+        size_t i=0,j=0;
+        while((bucket&&i<bucket->size())||j<e.wildcards.size()){
+            size_t id=(j==e.wildcards.size()||(bucket&&i<bucket->size()&&(*bucket)[i]<e.wildcards[j]))?(*bucket)[i++]:e.wildcards[j++];
+            g.rules.push_back(id);
+        }
+        return g;
+    }
+    void prepare(const std::vector<Group*>& pending,LanePool& lanes){
+        if(e.backend!=Backend::Native||!e.native_enabled)return;
+        struct Request {Group* group;size_t offset;};
+        std::vector<Request> requests;
+        for(auto* g:pending){
+            if(g->attempted)continue;
+            g->attempted=true;
+            if(g->rules.empty()||g->rules.size()>MAX_NATIVE_RULES)continue;
+            g->native.resize((g->rules.size()+CHUNK-1)/CHUNK);
+            for(size_t i=0;i<g->native.size();++i){
+                if(native_cache_chunks+requests.size()>=128)break;
+                requests.push_back({g,i});
+            }
+        }
+        if(requests.empty())return;
+        std::vector<std::vector<uint8_t>> emitted(requests.size());
+        lanes.run(requests.size(),[&](size_t i){
+            try{
+                auto r=requests[i];std::vector<const CompiledRule*> rules;
+                const size_t start=r.offset*CHUNK;
+                for(size_t j=start;j<std::min(start+CHUNK,r.group->rules.size());++j)rules.push_back(&e.code[r.group->rules[j]]);
+                emitted[i]=NativeProgram::emit_many(rules,false,false);
+            }catch(...){/* portable fallback */}
+        });
+        try{
+            size_t bytes=native_cache_bytes;
+            for(auto& chunk:emitted){
+                size_t aligned=(chunk.size()+15)&~size_t(15);
+                if(aligned>8*1024*1024-bytes)chunk.clear();else bytes+=aligned;
+            }
+            auto installed=NativeProgram::install_batch(emitted);
+            for(size_t i=0;i<requests.size();++i)if(installed[i]){
+                auto r=requests[i];native_cache_bytes+=(installed[i]->size+15)&~size_t(15);++native_cache_chunks;
+                r.group->native[r.offset]=std::move(installed[i]);++stats.native_chunks;
+            }
+        }catch(...){/* portable fallback */}
+    }
+    void plan(Item& item,Tile& tile,std::array<Id,MAX_REGS>& regs,NativeContext& ctx)const{
+        const Arena& arena=e.a;
+        item.result=item.root;
+        auto portable=[&](size_t id){
+            const auto& rule=e.code[id];regs[0]=item.root;
+            if(!rule.match_from(arena,regs,0))return false;
+            for(const auto& b:rule.builds){
+                if(b.constant!=NONE){regs[b.dest]=b.constant;continue;}
+                Node n{b.tag,b.arity,{}};
+                for(size_t k=0;k<b.arity;++k)n.args[k]=regs[b.args[k]];
+                regs[b.dest]=StrandProposal::LOCAL|static_cast<Id>(tile.staged.size());tile.staged.push_back(n);
+            }
+            item.result=regs[rule.result];item.matched=true;return true;
+        };
+        if(!item.group){
+            const auto& n=arena.nodes[item.root];const auto* bucket=e.lookup(n.tag,n.arity);
+            size_t i=0,j=0;
+            while((bucket&&i<bucket->size())||j<e.wildcards.size()){
+                size_t id=(j==e.wildcards.size()||(bucket&&i<bucket->size()&&(*bucket)[i]<e.wildcards[j]))?(*bucket)[i++]:e.wildcards[j++];
+                if(portable(id))return;
+            }
+            return;
+        }
+        const auto& g=*item.group;
+        if(g.native.empty()){for(auto id:g.rules)if(portable(id))return;return;}
+        for(size_t k=0;k<g.native.size();++k){
+            if(g.native[k]){
+                regs[0]=item.root;++tile.calls;
+                Id out=g.native[k]->call(&ctx);
+                if(ctx.error)std::rethrow_exception(ctx.error);
+                if(out!=NONE){item.result=out;item.matched=true;return;}
+            }else for(size_t j=k*CHUNK;j<std::min((k+1)*CHUNK,g.rules.size());++j)if(portable(g.rules[j]))return;
+        }
+    }
+public:
+    static constexpr size_t MAX_ITEMS=1000000;
+    BatchStats stats;
+    explicit BatchExecutor(Engine& engine):e(engine){}
+    std::vector<Id> apply(const std::vector<Id>& input,LanePool& lanes){
+        if(input.size()>MAX_ITEMS)throw std::runtime_error("batch item budget exceeded");
+        stats={};stats.items=input.size();
+        if(input.empty())return {};
+        if(revision!=e.code.size()){groups.clear();native_cache_chunks=native_cache_bytes=0;revision=e.code.size();}
+        // Exact ID deduplication: no structural hashing/equality needed, and
+        // one dense index supports ordered scattering without a per-item map.
+        std::vector<Id> index(e.a.nodes.size(),NONE);
+        std::vector<Item> items;items.reserve(std::min(input.size(),e.a.nodes.size()));
+        for(auto root:input){
+            if(!e.a.valid(root))throw std::runtime_error("invalid batch input");
+            if(index[root]==NONE){index[root]=static_cast<Id>(items.size());items.push_back({root});}
+        }
+        stats.unique=items.size();
+        if(e.backend==Backend::Interpreted){
+            for(auto& item:items){auto next=e.rewrite_interpreted(item.root);item.result=next.value_or(item.root);item.matched=bool(next);}
+        }else{
+            // Cache by root shape. Overflow uses direct read-only indexed
+            // dispatch without storing a group per shape.
+            std::vector<Group*> pending;
+            uint32_t previous=UINT32_MAX;const Group* cached=nullptr;
+            for(auto& item:items){
+                const auto& n=e.a.nodes[item.root];auto key=Engine::key(n.tag,n.arity);
+                if(key==previous){item.group=cached;continue;}
+                previous=key;
+                auto found=groups.find(key);
+                if(found!=groups.end()){item.group=cached=found->second.get();continue;}
+                if(groups.size()==MAX_GROUPS){item.group=cached=nullptr;continue;}
+                auto group=std::make_unique<Group>(make_group(n));item.group=cached=group.get();
+                pending.push_back(group.get());groups.emplace(key,std::move(group));
+            }
+            prepare(pending,lanes);
+            std::vector<Tile> tiles;
+            std::vector<Id> remap;
+            // Bound temporary construction to at most 262144 nodes per
+            // barrier, even for unusually large replacement expressions.
+            size_t builds=1;for(const auto& rule:e.code)builds=std::max(builds,rule.builds.size());
+            size_t block=std::min(BLOCK,std::max(TILE,(262144/builds/TILE)*TILE));
+            for(size_t begin=0;begin<items.size();begin+=block){
+                const size_t end=std::min(begin+block,items.size()),count=(end-begin+TILE-1)/TILE;
+                stats.tiles+=count;tiles.resize(count);
+                lanes.run(count,[&](size_t t){
+                    auto& tile=tiles[t];tile.staged.clear();tile.error=nullptr;tile.calls=0;
+                    try{
+                        std::array<Id,MAX_REGS> regs;
+                        NativeContext ctx{&e.a,e.a.nodes.data(),regs.data(),{},{},{},{},&tile.staged};
+                        for(size_t i=begin+t*TILE;i<std::min(begin+(t+1)*TILE,end);++i)plan(items[i],tile,regs,ctx);
+                    }catch(...){tile.error=std::current_exception();}
+                });
+                // Check every lane before importing anything in this block.
+                for(auto& tile:tiles)if(tile.error)std::rethrow_exception(tile.error);
+                for(size_t t=0;t<count;++t){
+                    auto& tile=tiles[t];stats.native_calls+=tile.calls;
+                    remap.clear();remap.reserve(tile.staged.size());
+                    auto resolve=[&](Id id){return id&StrandProposal::LOCAL?remap[id&~StrandProposal::LOCAL]:id;};
+                    for(auto& n:tile.staged){
+                        std::array<Id,4> args{};
+                        for(size_t j=0;j<n.arity;++j)args[j]=resolve(n.args[j]);
+                        remap.push_back(e.a.make_hot(n.tag,args.data(),n.arity));
+                    }
+                    for(size_t i=begin+t*TILE;i<std::min(begin+(t+1)*TILE,end);++i)items[i].result=resolve(items[i].result);
+                }
+            }
+        }
+        std::vector<Id> result;result.reserve(input.size());
+        for(auto root:input){const auto& item=items[index[root]];result.push_back(item.result);stats.matched+=item.matched;}
+        return result;
+    }
+};
+class Batches {
+    Engine& e;
+    size_t total=0;
+public:
+    BatchExecutor executor;
+    std::unordered_map<std::string,std::vector<Id>> values;
+    explicit Batches(Engine& engine):e(engine),executor(engine){}
+    const std::vector<Id>& get(const std::string& name)const{
+        auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);return it->second;
+    }
+    void set(const std::string& name,std::vector<Id> items){
+        auto it=values.find(name);size_t before=it==values.end()?0:it->second.size();
+        if(items.size()>BatchExecutor::MAX_ITEMS||total-before+items.size()>2000000)throw std::runtime_error("batch storage budget exceeded");
+        for(auto id:items)if(!e.a.valid(id))throw std::runtime_error("invalid batch item");
+        size_t after=items.size();values.insert_or_assign(name,std::move(items));total=total-before+after;
+    }
+    void push(const std::string& name,Id item){
+        if(!e.a.valid(item))throw std::runtime_error("invalid batch item");
+        auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);
+        if(it->second.size()==BatchExecutor::MAX_ITEMS||total==2000000)throw std::runtime_error("batch storage budget exceeded");
+        it->second.push_back(item);++total;
+    }
+    void drop(const std::string& name){
+        auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);total-=it->second.size();values.erase(it);
+    }
+    void apply(const std::string& source,const std::string& dest,LanePool& lanes){
+        auto result=executor.apply(get(source),lanes);set(dest,std::move(result));
+    }
+    std::vector<Id> roots()const{
+        std::vector<Id> ids;ids.reserve(total);
+        for(const auto& item:values)ids.insert(ids.end(),item.second.begin(),item.second.end());
+        return ids;
+    }
+    std::string describe(const std::string& name,size_t limit=32)const{
+        const auto& items=get(name);std::string out=name+" size="+std::to_string(items.size())+" [";
+        for(size_t i=0;i<std::min(limit,items.size());++i){if(i)out+=", ";out+=e.a.show(items[i]);}
+        if(items.size()>limit)out+=(limit?", ...":"...");
+        return out+"]";
+    }
+    std::string stats()const{
+        const auto& s=executor.stats;
+        return "batch items="+std::to_string(s.items)+" unique="+std::to_string(s.unique)+" matched="+std::to_string(s.matched)+
+            " tiles="+std::to_string(s.tiles)+" native_calls="+std::to_string(s.native_calls)+" new_native_chunks="+std::to_string(s.native_chunks);
+    }
+};
