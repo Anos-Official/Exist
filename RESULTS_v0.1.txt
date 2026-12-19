@@ -1,0 +1,36 @@
+Environment:
+Architecture: x86_64
+CPU model not exposed by this container
+g++ (Debian 14.2.0-19) 14.2.0
+Build flags: -std=c++17 -O3 -Wall -Wextra -Wpedantic
+PASS: structural addition (2 + 1 = 3)
+PASS: repeated variables enforce equality
+PASS: reject unbound replacement variable
+PASS: atomic network-to-storage exchange and failed-match no-op
+Turing machine: binary increment of 1011
+  Machine(Carry, Cons(1, Cons(0, Cons(1, Nil))), 1, Nil)
+  Machine(Carry, Cons(0, Cons(1, Nil)), 1, Cons(0, Nil))
+  Machine(Carry, Cons(1, Nil), 0, Cons(0, Cons(0, Nil)))
+  Machine(Halt, Cons(1, Nil), 1, Cons(0, Cons(0, Nil)))
+PASS: Turing tape 1011 -> 1100
+PASS: Turing tape extends left (1 -> 10)
+PASS: Turing tape extends right
+PASS: Turing move right onto existing cell
+PASS: nonterminating rule stopped by budget
+PASS: compiled kernel agrees for all 8 inputs
+
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms
+Input and root construction excluded; specialization setup: 0.671 us
+Checksum: 625990; node size: 24 bytes; arena nodes: 10
+    EXA interpreted median=47.429 min=46.207 max=48.408
+    EXA specialized median=0.337 min=0.328 max=0.392
+   Native C++ logic median=0.191 min=0.188 max=0.265
+     Native C++ LUT median=0.445 min=0.417 max=0.498
+
+Text rule loader sample output:
+S(S(S(Zero)))
+World(Empty, Cons(Hello, Nil))
+Off
+S(Add(Zero, S(Zero)))
+
+Additional validation: AddressSanitizer and UndefinedBehaviorSanitizer passed correctness tests and sample input with leak detection disabled (LeakSanitizer unsupported in this sandbox). Invalid CLI rule rejected. CMake is not installed in the hosted environment; direct GCC build tested.

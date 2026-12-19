@@ -12,3 +12,20 @@ rule Flip(On) => Off
 rule Flip(Off) => On
 run Flip(On)
 step Add(S(Zero), S(Zero))
+
+# v0.2: persistent addressed systems. Only these two slots are examined.
+slot network = Packet(Hello)
+slot inbox = Nil
+slot unrelated = Packet(Keep)
+exchange network inbox
+show network
+show inbox
+show unrelated
+exchange network inbox
+collect
+
+# A focused nested computation.
+slot maths = Add(S(S(Zero)), S(Zero))
+reduce maths
+collect
+show maths

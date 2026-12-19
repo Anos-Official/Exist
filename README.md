@@ -1,34 +1,37 @@
-# EXA 0.1 — Exchange Architecture prototype
+# EXA 0.2 — Exchange Architecture (Exist)
 
-This is a CPU-hosted C++17 implementation of the EXA computational model, not a hardware CPU or a new instruction set fabricated in silicon. It has no external libraries. The single controller recognizes and replaces immutable symbolic structures with user-defined rules.
+EXA is an experimental CPU-hosted alternative computational model: a single controller changes structured state using user-defined rules, rather than exposing a fixed arithmetic/branch ISA. It is not silicon or a conventional CPU emulator performance claim. The software has no external dependencies and uses C++17.
 
 ## Build and run
 
-On Windows with Visual Studio Build Tools (C++ workload) and CMake, open a Developer PowerShell in this directory:
+Windows, from Developer PowerShell inside this repository (Visual Studio C++ Build Tools and CMake):
 
 ```powershell
 cmake -S . -B build
 cmake --build build --config Release
 .\build\Release\exa.exe
+.\build\Release\exa.exe --test
 .\build\Release\exa.exe --run examples.exa
+.\build\Release\exa.exe --interpret examples.exa
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-With GCC or Clang on Linux/macOS (or MinGW on Windows):
+GCC/Clang on Linux/macOS (or MinGW):
 
 ```sh
 g++ -std=c++17 -O3 -Wall -Wextra -Wpedantic main.cpp -o exa
 ./exa
 ./exa --test
 ./exa --run examples.exa
+./exa --interpret examples.exa
 ./exa 5000000
 ```
 
-The numeric argument controls the number of benchmark inputs (1–20 million). No argument runs the tests and a 1 million input benchmark. `--test` skips benchmarks. `--run` loads arbitrary symbolic rules from a text file, sequentially.
+Default execution runs tests and benchmarks one million Rule 110 transitions and 100,000 stack transactions. The numeric argument changes the cell count (1–20 million); stack transactions are capped at 100,000. `--test` runs built-in correctness checks without the benchmarks. `--run` uses the compiled backend; `--interpret` uses the retained tree interpreter as a reference (the controller still prepares compiled rules at load time).
 
 ## Rule language
 
-```
+```text
 rule Add(Zero, $b) => $b
 rule Add(S($a), $b) => S(Add($a, $b))
 run Add(S(S(Zero)), S(Zero))
@@ -36,32 +39,74 @@ run Add(S(S(Zero)), S(Zero))
 
 Result: `S(S(S(Zero)))`.
 
-Symbols are case-sensitive names consisting of letters, numbers, underscores and dots. A symbol without arguments is an atom; variables begin with `$` and are local to a rule. Repeated variables test structural equality; all replacement variables must be bound in the pattern. The controller selects the first matching rule at the root, then recursively searches children left-to-right when necessary. `step` executes one such transformation; `run` repeats until no rule applies, subject to a budget. Comments start with `#`.
+- Symbols are case-sensitive; identifiers contain letters, digits, underscores, or dots.
+- Variables begin with `$` and are local to their rule. Repeated variables require structural equality; RHS variables must be bound on the LHS.
+- Rules are ordered; the first matching rule wins. No matches at the root cause a left-to-right recursive search for nested rewrites.
+- `step TERM` evaluates one rewrite; `run TERM` normalizes until no more matches, subject to a budget.
+- One command per line; comments begin with `#`.
 
-There are no instruction-specific arithmetic, branch, or jump operations in this rule language. A cross-system exchange can represent an atomic update through a single immutable root:
+### Addressed system state (new in v0.2)
 
-```
+```text
 rule World(Packet($data), $inbox) => World(Empty, Cons($data, $inbox))
-run World(Packet(Hello), Nil)
+slot network = Packet(Hello)
+slot storage = Nil
+exchange network storage
+show network
+show storage
+collect
 ```
 
-Result: `World(Empty, Cons(Hello, Nil))`. The old root is unchanged. This is atomic at the logical single-threaded state level, not a network or filesystem transaction.
+Result: `committed`, `Empty`, `Cons(Hello, Nil)`, then collection statistics.
 
-## Architecture
+| Command | Semantics |
+|---|---|
+| `slot NAME = TERM` | Create or replace persistent named state |
+| `show NAME` | Print named state |
+| `apply NAME` | Apply at most one root-level rule to the named slot and print it |
+| `reduce NAME` | Normalize the named slot (including nested terms), then print it |
+| `exchange A B` | Evaluate a root-level rule on `World(A-state,B-state)`; commit both replacements if valid |
+| `collect` | Reclaim unreachable non-atom nodes, keeping all named slots and their descendants |
 
-- **Arena:** 32-bit node handles; immutable nodes contain an interned symbol and up to four child handles. Shared children are referenced rather than copied. Atoms are interned.
-- **Interpreter:** validates rules, matches patterns against terms, binds variables and constructs replacement terms. A complete root is published only after construction succeeds. Ordered rules ensure deterministic selection.
-- **Turing machine encoder:** compiles left, right and stationary transitions into rules. Lists on both sides of the head extend with blank symbols as needed. The example increments binary 1011 to 1100. This constructs a universal computational model in principle given unbounded storage; the actual prototype has finite limits.
-- **Specializer:** for a three-bit input and one-bit output, evaluates the source rules for all eight combinations, then packs the outputs into an 8-bit truth table. Evaluating an input is a bit lookup. It is a deliberately narrow example of eliminating dispatch and matching, not a general JIT or hardware synthesis engine. This specializer is available through the C++ API and demonstrated by the benchmark; the text loader itself uses the generic interpreter.
+An exchange with no match leaves both slots unchanged; a result without exactly two World children is rejected before either slot changes. The two slots must be distinct. This is logical atomicity in a single-threaded controller, not a filesystem or network transaction. Slot names are explicit addresses; unrelated slots are not traversed. The previous `run World(...)` form remains compatible.
 
-## Tests and benchmark
+## New in v0.2
 
-`RESULTS.txt` records one actual test and benchmark run in a hosted Linux environment with GCC 14.2. The correctness tests cover arithmetic, repeated variables, invalid replacement rules, cross-system replacement, Turing-machine head movements and tape extension, a nontermination budget, and all packed kernel inputs. The sample text program was also executed.
+### General rule compiler (register IR, not machine code)
 
-The benchmark computes one million independent elementary cellular automaton Rule 110 transitions on a deterministic pseudorandom sequence of 3-bit neighborhoods. It uses the same inputs and checksum for all implementations, including optimized native logic and a native lookup baseline. Input generation and preparation of the eight symbolic roots are outside timed execution; specialization time is printed separately. Results are seven timed runs after warmup, with alternating execution order. This is a narrowly scoped microbenchmark, not a full cellular automaton simulation or chip performance comparison. The generic path uses prebuilt input terms, while specialized and native paths consume packed inputs directly. No allocation-intensive workload is measured. The native logic baseline is intentionally not weakened.
+Each supported rule is compiled on registration; no finite-domain enumeration is required. The rule compiler emits:
+- **Test**: check a node's tag and arity, then bind its child handles to registers.
+- **Equal**: enforce equality between registers representing repeated source variables.
+- **Build**: construct replacement nodes in postorder from registers. Constant atoms are interned once at compilation.
+- **Result register**: return the completed replacement; captured subtrees are reused without copying.
 
-## Limits and next milestone
+EXA's public instruction remains the transformation rule. These internal operations are implementation details, not a new public arithmetic ISA. A bounded reusable scratch register array avoids per-rule heap allocation. The interpreter remains a reference backend. This is a general bytecode compiler for the supported term language, not a general native JIT; arbitrary loops still execute via repeated transformations.
 
-This is an experimental, single-threaded implementation. It is not an untrusted-code sandbox; only run trusted rule files. The arena has no garbage collection and retains prior nodes; a one-million-node limit, 16 variables per rule, four children per node, 64-level parser depth, 512-level traversal depth and 1,000-step normalization budget keep the demos bounded (these do not guarantee safety for all adversarial inputs). The parser is line-based. Multi-system state is modeled structurally, not physically separate banked hardware. No real I/O, parallel fabric, OS integration, arbitrary rule compiler, FPGA or power measurement is included. Windows build instructions are supplied but not executed here.
+### Indexed dispatch
 
-Next: add focused slot addressing, indexed rule dispatch and reusable arena storage, then implement general rule compilation with a matched native baseline. Benchmark larger stateful workloads and memory cost before considering FPGA RTL. Go/no-go: preserve the interpreter's semantics on differential tests, demonstrate lower end-to-end latency or memory traffic on a representative workload against optimized native code, and account for compilation/setup and storage costs. A speedup over the interpreter alone is not evidence of an advantage over a CPU.
+Rules are indexed by root symbol and arity. Variable-root rules are merged with matching indexed rules in original order. A bounded 64-entry direct-mapped shape cache further filters literal immediate-child patterns for root buckets of 3–64 rules without wildcard roots. It checks the entire signature to handle hash collisions and invalidates when rules are added. Deep matching and repeated-variable equality still run. The cache retains candidate IDs, not node handles, so collection cannot invalidate it.
+
+### Reusable structural memory
+
+Nodes are 24 bytes on the measured platform, storing a symbol, arity and four child handles. The mark/sweep collector traces named roots and interned atoms and reuses freed slots. It does not move live nodes, and it retains arena capacity for reuse. Collection is explicit at safe points; the stack benchmark invokes it every 1,024 transactions. Interned symbols/atoms are not reclaimed. The C++ API must provide every externally held root when collecting; stale IDs are invalid and can alias reused storage. The CLI exposes no raw handles.
+
+### Turing-machine compatibility and finite specialization
+
+The prior tape encoder and three-bit truth-table specializer remain. The encoder represents head movement and unbounded tape growth in terms; the implementation has finite memory, depth and execution budgets. Finite specialization is separate from the new compiler and only suitable for small finite domains.
+
+## Validation
+
+The built-in suite includes previous tests plus 2,000 generated compiled/interpreted comparisons, repeated-variable structural equality, rule order and wildcard precedence, deep matching with cached shapes, cache invalidation, nested reductions, incremental rule loading, named-slot isolation, invalid exchange rollback, garbage collection and slot reuse. The benchmark additionally checks all eight truth-table outputs. Both backends are run on the example file.
+
+`RESULTS.txt` records a real GCC 14.2 hosted Linux run. `RESULTS_v0.1.txt` preserves the earlier measurements.
+
+- **Rule 110:** same one million pseudorandom packed inputs, prebuilt symbolic roots, seven measured runs after warmup. Separately records rule loading/compilation and finite specialization. Native direct logic and packed lookup are strong baselines.
+- **Stateful stack:** bounded-depth deterministic binary push/pop sequence, with 32 unrelated and three relevant rules. A rolling checksum incorporates each returned value plus final stack contents. Timing includes construction and periodic collection; fresh setup per run is separate. Native C++ vector stack is the optimized direct baseline. Both EXA backends use the same arena/GC; the no-GC row isolates the memory-reuse effect. Reported node slot storage is allocated logical slots times sizeof(Node), not process RSS, vector capacity, or total memory.
+
+The reference interpreter shares v0.2's arena implementation; it is not a byte-for-byte v0.1 executable. The timings measure hosted software, not CPU vs EXA silicon. No claim of universal performance superiority is made.
+
+## Limits and next milestones
+
+This is single-threaded and intended for trusted rule files only, not a security sandbox. Limits include four children per node, 16 variables per rule, 1,024 compiler registers, 64-level rule depth, 512-level traversal depth, one million allocated arena slots, and a 1,000-step normalization budget. The build has no I/O devices, hardware backend, general native-code generator, automatic rule fusion, or parallel fabric. The collector retains memory capacity and interned atoms. Explicit collection is required in long-running slot programs. The compiler scratch and shape cache are single-controller state, not thread safe.
+
+Next: general native code lowering, safe fusion of chains with explicit observability semantics, more representative stateful workloads, memory and energy measurement, then a hardware feasibility experiment. Native baselines remain substantially faster in these workloads; advancing beyond them is a separate research goal.
