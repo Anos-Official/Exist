@@ -1,0 +1,23 @@
+# Native chunks are generated automatically for eligible Strand groups.
+workers 4
+rule Resume(Job, $x) => Commit(Done(Result($x)), Box($x))
+slot one = A
+slot two = B
+thread first = Job on one
+thread second = Job on two
+pump 2
+frontier
+tasks
+
+# Parallel search respects the first goal in depth-first order.
+slot tree = Root(Branch(Dead, Dead), Branch(Target(A), Target(B)), Target(C))
+depthslot tree until Target($x) within 1000
+depthslot tree until Target($x) => Fixed($x) within 1000
+show tree
+
+rule Expand(Start) => Branch(Dead, Left, Right)
+rule Expand(Left) => Branch(Goal(A))
+rule Expand(Right) => Branch(Goal(B))
+depth Start until Goal($x) expand within 1000
+workers 1
+depth Start until Goal($x) expand within 1000

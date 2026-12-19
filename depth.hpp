@@ -15,14 +15,18 @@ struct DepthResult {
     std::vector<Id> ancestors;
     Engine::Bindings bindings{};
 };
+#include "depth_parallel.hpp"
 struct Depth {
     Engine& e;
-    explicit Depth(Engine& engine):e(engine){}
+    LanePool* lanes=nullptr;
+    size_t parallel_branches=0,speculative_visits=0;
+    explicit Depth(Engine& engine,LanePool* pool=nullptr):e(engine),lanes(pool){}
+
     static unsigned variables(const Expr& pattern){
         if(pattern.var>=0){if(pattern.var>=16)throw std::runtime_error("invalid depth variable");return 1u<<pattern.var;}
         unsigned mask=0;for(const auto& child:pattern.args)mask|=variables(child);return mask;
     }
-    DepthResult search(Id root,const Expr& goal,bool expand=false,size_t budget=1000,size_t levels=512){
+    DepthResult serial_search(Id root,const Expr& goal,bool expand=false,size_t budget=1000,size_t levels=512){
         if(!e.a.valid(root)||budget>1000000||levels>512)throw std::runtime_error("invalid depth root or limits");
         variables(goal);
         DepthResult result;bool truncated=false;
@@ -51,6 +55,79 @@ struct Depth {
         if(result.state!=DepthState::Found){result.path.clear();result.ancestors.clear();}
         return result;
     }
+    DepthResult search(Id root,const Expr& goal,bool expand=false,size_t budget=1000,size_t levels=512){
+        parallel_branches=speculative_visits=0;
+        if(!e.a.valid(root)||budget>1000000||levels>512)throw std::runtime_error("invalid depth root or limits");
+        variables(goal);
+        // Small budgets and explicit serial mode avoid synchronization.
+        if(!lanes||lanes->size()<2||budget<32||!levels||e.backend==Backend::Interpreted){
+            if(expand||e.backend==Backend::Interpreted)return serial_search(root,goal,expand,budget,levels);
+            DepthLane lane(e);lane.run(root,goal,false,0,0,budget,levels);
+            if(lane.error)std::rethrow_exception(lane.error);
+            return std::move(lane.result);
+        }
+        Sym expand_tag=expand?e.a.symbol("Expand"):0,branch_tag=expand?e.a.symbol("Branch"):0;
+        DepthResult prefix;
+        Id current=root;size_t level=0;
+        // Descend through a unary prefix until actual parallel work exists.
+        for(;;){
+            if(prefix.visits==budget){prefix.state=DepthState::Budget;break;}
+            ++prefix.visits;Engine::Bindings binding;binding.fill(NONE);
+            if(e.match(goal,current,binding)){prefix.state=DepthState::Found;prefix.value=current;prefix.bindings=binding;return prefix;}
+            Node branch=e.a.nodes.at(current);
+            if(expand){
+                auto next=e.rewrite(e.a.make_known(expand_tag,&current,1));
+                if(!next)break;
+                branch=e.a.nodes.at(*next);
+                if(branch.tag!=branch_tag)throw std::runtime_error("Expand must produce Branch");
+            }
+            if(!branch.arity)break;
+            if(level==levels){prefix.state=DepthState::DepthLimit;break;}
+            if(branch.arity==1){prefix.path.push_back(0);prefix.ancestors.push_back(current);current=branch.args[0];++level;continue;}
+            size_t remaining=budget-prefix.visits;
+            if(!remaining){prefix.state=DepthState::Budget;break;}
+            std::vector<DepthLane> branches;branches.reserve(branch.arity);
+            for(size_t i=0;i<branch.arity;++i)branches.emplace_back(e);
+            std::atomic<size_t> winner{branch.arity};
+            parallel_branches=branch.arity;
+            lanes->run(branch.arity,[&](size_t i){
+                auto& lane=branches[i];
+                lane.run(branch.args[i],goal,expand,expand_tag,branch_tag,remaining,levels-level-1,&winner,i);
+                if(lane.result.state==DepthState::Found||lane.error){
+                    size_t old=winner.load(std::memory_order_relaxed);
+                    while(i<old&&!winner.compare_exchange_weak(old,i,std::memory_order_relaxed)){}
+                }
+            });
+            for(auto& lane:branches)speculative_visits+=lane.result.visits;
+            bool truncated=false;
+            for(size_t i=0;i<branch.arity;++i){
+                auto& lane=branches[i];auto& r=lane.result;
+                if(!remaining){prefix.state=DepthState::Budget;break;}
+                // The branch may have exceeded its *logical* remaining
+                // budget. Replay only that boundary branch, never later ones.
+                if(r.visits>remaining){
+                    lane.run(branch.args[i],goal,expand,expand_tag,branch_tag,remaining,levels-level-1);
+                    speculative_visits+=r.visits;
+                }
+                if(lane.interrupted)throw std::runtime_error("depth ordering invariant");
+                if(lane.error)std::rethrow_exception(lane.error);
+                prefix.visits+=r.visits;remaining-=r.visits;
+                if(r.state==DepthState::Found){
+                    if(expand)lane.overlay.import(r,e.a);
+                    prefix.state=r.state;prefix.value=r.value;prefix.bindings=r.bindings;
+                    prefix.path.push_back(i);prefix.ancestors.push_back(current);
+                    prefix.path.insert(prefix.path.end(),r.path.begin(),r.path.end());
+                    prefix.ancestors.insert(prefix.ancestors.end(),r.ancestors.begin(),r.ancestors.end());
+                    return prefix;
+                }
+                if(r.state==DepthState::Budget){prefix.state=r.state;break;}
+                truncated|=r.state==DepthState::DepthLimit;
+                prefix.state=truncated?DepthState::DepthLimit:DepthState::Exhausted;
+            }
+            break;
+        }
+        prefix.path.clear();prefix.ancestors.clear();return prefix;
+    }
     DepthResult edit(Slots& slots,const std::string& name,const Expr& goal,const Expr& replacement,size_t budget=1000,size_t levels=512){
         if(&slots.e!=&e)throw std::runtime_error("depth engine mismatch");
         if(variables(replacement)&~variables(goal))throw std::runtime_error("unbound depth replacement variable");
@@ -71,6 +148,7 @@ struct Depth {
             out+=" path=/";for(size_t i=0;i<result.path.size();++i){if(i)out+="/";out+=std::to_string(result.path[i]);}
             out+=" "+e.a.show(result.value);
         }
+        if(parallel_branches)out+=" branches="+std::to_string(parallel_branches)+" lane_visits="+std::to_string(speculative_visits);
         return out;
     }
 };

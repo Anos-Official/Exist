@@ -1,5 +1,7 @@
 # EXA 0.5: Strands and Depth
 
+> v0.6 extends the design below with [native Strands and parallel Depth](PARALLEL.md); the v0.5 worker and traversal limitations are historical.
+
 ## Strands
 
 A Strand is a Frontier continuation whose next structural transformation may

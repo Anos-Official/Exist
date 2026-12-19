@@ -22,6 +22,7 @@
 #include <queue>
 #include <limits>
 #include <thread>
+#include <atomic>
 #include <mutex>
 #include <condition_variable>
 using Id=uint32_t; using Sym=uint32_t;
@@ -426,6 +427,7 @@ struct Slots {
     }
     size_t collect(std::vector<Id> roots={}){for(const auto& entry:values)roots.push_back(entry.second);return e.a.collect(roots);}
 };
+#include "lanes.hpp"
 #include "strand.hpp"
 #include "scheduler.hpp"
 #include "depth.hpp"
@@ -681,6 +683,7 @@ void chain_benchmark(size_t repeats){
 }
 #include "scheduler_tests.hpp"
 #include "concurrency_tests.hpp"
+#include "parallel_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct Parser {
     Arena& a; const std::string& line; size_t pos=0;
@@ -717,7 +720,7 @@ void run_file(const std::string& path,Backend backend=Backend::Native){
             p.end();frontier.workers(static_cast<size_t>(count));
         }
         else if(command=="depth"||command=="depthslot"){
-            Depth depth(e);std::string name;Id root=NONE;
+            Depth depth(e,frontier.worker_limit>1?&frontier.pool().lanes:nullptr);std::string name;Id root=NONE;
             if(command=="depthslot")name=p.name();else root=p.ground(p.expr());
             if(p.name()!="until")throw std::runtime_error("expected until");
             auto goal=p.expr();std::optional<Expr> replacement;
@@ -759,6 +762,6 @@ void run_file(const std::string& path,Backend backend=Backend::Native){
 int main(int argc,char** argv){try{
     if(argc==3&&(std::string(argv[1])=="--run"||std::string(argv[1])=="--interpret"||std::string(argv[1])=="--bytecode")){run_file(argv[2],std::string(argv[1])=="--run"?Backend::Native:std::string(argv[1])=="--bytecode"?Backend::Compiled:Backend::Interpreted);return 0;}
     if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--bytecode file|--interpret file]");
-    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
-    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);
+    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

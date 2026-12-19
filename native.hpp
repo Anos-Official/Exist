@@ -38,9 +38,16 @@ struct NativeContext {
     Id output[4]{};
     Id input[4]{};
     std::exception_ptr error;
+    std::vector<Node>* staged=nullptr;
 };
 inline Id EXA_CALL native_make(NativeContext* c,Sym tag,uint32_t arity,const Id* args) noexcept {
-    try{return c->arena->make_hot(tag,args,arity);}catch(...){c->error=std::current_exception();return NONE;}
+    try{
+        if(c->staged){
+            Node n{tag,arity,{}};for(size_t j=0;j<arity;++j)n.args[j]=args[j];
+            Id id=0x80000000u|static_cast<Id>(c->staged->size());c->staged->push_back(n);return id;
+        }
+        return c->arena->make_hot(tag,args,arity);
+    }catch(...){c->error=std::current_exception();return NONE;}
 }
 inline uint32_t EXA_CALL native_equal(NativeContext* c,Id x,Id y) noexcept {
     try{return c->arena->equal(x,y)?1u:0u;}catch(...){c->error=std::current_exception();return 2;}
@@ -49,6 +56,7 @@ class NativeProgram {
 public:
     using Entry=Id(EXA_CALL *)(NativeContext*);
     void* memory=nullptr; size_t size=0; Entry call=nullptr;
+    std::shared_ptr<NativeProgram> backing;
     NativeProgram()=default;
     NativeProgram(const NativeProgram&)=delete;
     NativeProgram& operator=(const NativeProgram&)=delete;
@@ -75,6 +83,15 @@ public:
         return compile_many({&rule},projected,false);
     }
     static std::unique_ptr<NativeProgram> compile_many(const std::vector<const CompiledRule*>& rules,bool projected,bool group){
+        auto bytes=emit_many(rules,projected,group);
+        if(bytes.empty())return {};
+        auto result=std::make_unique<NativeProgram>();
+        if(!allocate(*result,bytes.size()))return {};
+        std::memcpy(result->memory,bytes.data(),bytes.size());
+        if(!seal(*result))return {};
+        result->call=reinterpret_cast<Entry>(result->memory);return result;
+    }
+    static std::vector<uint8_t> emit_many(const std::vector<const CompiledRule*>& rules,bool projected,bool group){
 #if EXA_NATIVE_X64
         if(!supported())return {};
         struct Writer {
@@ -164,24 +181,58 @@ public:
         w.epilogue();w.patch(w.fails,w.bytes.size());
         }
         w.finish();
-        auto result=std::make_unique<NativeProgram>();
-        result->size=w.bytes.size();
-#if defined(_WIN32)
-        result->memory=VirtualAlloc(nullptr,result->size,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
-        if(!result->memory)return {};
-        std::memcpy(result->memory,w.bytes.data(),result->size);
-        DWORD old=0;if(!VirtualProtect(result->memory,result->size,PAGE_EXECUTE_READ,&old))return {};
-        if(!FlushInstructionCache(GetCurrentProcess(),result->memory,result->size))return {};
-#else
-        result->memory=mmap(nullptr,result->size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-        if(result->memory==MAP_FAILED){result->memory=nullptr;return {};}
-        std::memcpy(result->memory,w.bytes.data(),result->size);
-        if(mprotect(result->memory,result->size,PROT_READ|PROT_EXEC)!=0)return {};
-        __builtin___clear_cache(static_cast<char*>(result->memory),static_cast<char*>(result->memory)+result->size);
-#endif
-        result->call=reinterpret_cast<Entry>(result->memory);return result;
+        return std::move(w.bytes);
 #else
         (void)rules;(void)projected;(void)group;return {};
 #endif
+    }
+    static bool allocate(NativeProgram& result,size_t size){
+        result.size=size;
+#if EXA_NATIVE_X64
+#if defined(_WIN32)
+        result.memory=VirtualAlloc(nullptr,size,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+        return result.memory!=nullptr;
+#else
+        result.memory=mmap(nullptr,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        if(result.memory==MAP_FAILED){result.memory=nullptr;return false;}
+        return true;
+#endif
+#else
+        return false;
+#endif
+    }
+    static bool seal(NativeProgram& result){
+#if EXA_NATIVE_X64
+#if defined(_WIN32)
+        DWORD old=0;if(!VirtualProtect(result.memory,result.size,PAGE_EXECUTE_READ,&old))return false;
+        return FlushInstructionCache(GetCurrentProcess(),result.memory,result.size)!=0;
+#else
+        if(mprotect(result.memory,result.size,PROT_READ|PROT_EXEC)!=0)return false;
+        __builtin___clear_cache(static_cast<char*>(result.memory),static_cast<char*>(result.memory)+result.size);
+        return true;
+#endif
+#else
+        (void)result;return false;
+#endif
+    }
+    // Seal all generated chunks in one W^X mapping, reducing syscalls,
+    // page waste and serialization in concurrent virtual-memory APIs.
+    static std::vector<std::unique_ptr<NativeProgram>> install_batch(const std::vector<std::vector<uint8_t>>& code){
+        std::vector<std::unique_ptr<NativeProgram>> out(code.size());
+        size_t total=0;std::vector<size_t> offsets(code.size());
+        for(size_t i=0;i<code.size();++i){
+            offsets[i]=total;total+=(code[i].size()+15)&~size_t(15);
+        }
+        if(!total)return out;
+        auto owner=std::make_shared<NativeProgram>();
+        if(!allocate(*owner,total))return out;
+        auto* base=static_cast<uint8_t*>(owner->memory);
+        for(size_t i=0;i<code.size();++i)if(!code[i].empty())std::memcpy(base+offsets[i],code[i].data(),code[i].size());
+        if(!seal(*owner))return out;
+        for(size_t i=0;i<code.size();++i)if(!code[i].empty()){
+            auto program=std::make_unique<NativeProgram>();program->size=code[i].size();
+            program->backing=owner;program->call=reinterpret_cast<Entry>(base+offsets[i]);out[i]=std::move(program);
+        }
+        return out;
     }
 };

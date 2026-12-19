@@ -34,7 +34,7 @@ struct Frontier {
     std::unordered_map<std::string,std::set<TaskId>> watchers;
     std::priority_queue<Timer> timers;
     uint64_t tick=0,ticket=0,fork_serial=0;Stats stats;
-    size_t worker_limit=2;std::unique_ptr<StrandPool> strand_pool;
+    size_t worker_limit=2;std::unique_ptr<StrandPool> strand_pool;std::vector<StrandJob> wave_jobs;
     void workers(size_t n){if(n<1||n>8)throw std::runtime_error("workers must be 1..8");strand_pool.reset();worker_limit=n;}
     explicit Frontier(Slots& systems,WakeMode m=WakeMode::Indexed):
         slots(systems),e(systems.e),a(e.a),mode(m),resume(a.symbol("Resume")),
@@ -185,19 +185,25 @@ struct Frontier {
         try{auto job=input_for(id);finish_turn(id,e.project(resume,job.input.data(),job.count,commit,job.count));}
         catch(const std::exception& error){fault(id,error);}
     }
-    bool eligible(TaskId id)const{
-        const auto& t=tasks[id];
-        if(t.state!=TaskState::Ready||!t.threaded||!e.wildcards.empty()||e.backend==Backend::Interpreted)return false;
-        auto count=t.slots.size()+1;auto bucket=e.lookup(resume,count);
-        if(bucket)for(auto i:*bucket)if(!e.code[i].projectable(commit,count))return false;
-        return true;
-    }
+    StrandPool& pool(){if(!strand_pool)strand_pool=std::make_unique<StrandPool>(e,resume,commit,worker_limit);return *strand_pool;}
     size_t wave(size_t budget){
-        if(worker_limit<2||budget<2||!eligible(ready.front()))return 0;
-        std::vector<TaskId> ids;
+        if(worker_limit<2||budget<2||!e.wildcards.empty()||e.backend==Backend::Interpreted)return 0;
+        std::array<int,5> eligibility{}; // 0 unknown, 1 eligible, -1 serial
+        auto eligible=[&](TaskId id){
+            const auto& t=tasks[id];
+            if(t.state!=TaskState::Ready||!t.threaded)return false;
+            auto count=t.slots.size()+1;auto& safe=eligibility[count];
+            if(!safe){
+                safe=1;if(auto bucket=e.lookup(resume,count))
+                    for(auto i:*bucket)if(!e.code[i].projectable(commit,count)){safe=-1;break;}
+            }
+            return safe==1;
+        };
+        if(!eligible(ready.front()))return 0;
+        std::vector<TaskId> ids;ids.reserve(std::min(worker_limit*16,budget));
         std::set<std::string> used;
         for(auto id:ready){
-            if(ids.size()>=worker_limit||ids.size()>=budget||!eligible(id))break;
+            if(ids.size()>=worker_limit*16||ids.size()>=budget||!eligible(id))break;
             const auto& deps=tasks[id].slots;
             bool conflict=false;for(const auto& name:deps)if(used.count(name)){conflict=true;break;}
             if(conflict){++stats.conflicts;break;}
@@ -205,10 +211,16 @@ struct Frontier {
         }
         if(ids.size()<2)return 0;
         if(ids.size()>std::numeric_limits<uint64_t>::max()-tick)throw std::runtime_error("logical clock exhausted");
-        std::vector<StrandJob> jobs;jobs.reserve(ids.size());
-        for(auto id:ids)jobs.push_back(input_for(id));
-        if(!strand_pool)strand_pool=std::make_unique<StrandPool>(e,resume,worker_limit);
-        strand_pool->run(jobs);
+        wave_jobs.resize(ids.size());
+        auto& jobs=wave_jobs;
+        for(size_t i=0;i<ids.size();++i){
+            auto& job=jobs[i];const auto& t=tasks[ids[i]];
+            job.count=t.slots.size()+1;job.input[0]=t.continuation;
+            for(size_t j=0;j<t.slots.size();++j)job.input[j+1]=slots.get(t.slots[j]);
+            job.native_calls=0;job.proposal.matched=false;job.proposal.error=nullptr;
+            job.proposal.output.fill(0);job.proposal.staged.clear();
+        }
+        pool().run(jobs);
         for(size_t i=0;i<ids.size();++i)ready.pop_front();
         ++stats.waves;stats.parallel_turns+=ids.size();stats.max_width=std::max<uint64_t>(stats.max_width,ids.size());
         for(size_t i=0;i<ids.size();++i){
@@ -250,7 +262,8 @@ struct Frontier {
             " commits="+std::to_string(stats.commits)+" wakes="+std::to_string(stats.wakes)+
             " watcher_visits="+std::to_string(stats.watch_checks)+" waves="+std::to_string(stats.waves)+
             " parallel_turns="+std::to_string(stats.parallel_turns)+" max_width="+std::to_string(stats.max_width)+
-            " conflicts="+std::to_string(stats.conflicts);
+            " conflicts="+std::to_string(stats.conflicts)+" strand_native_calls="+std::to_string(strand_pool?strand_pool->native_calls:0)+
+            " compiled_chunks="+std::to_string(strand_pool?strand_pool->compiled_chunks:0);
     }
     std::string describe(TaskId id)const{
         const auto& t=tasks.at(id);std::string result=t.name+" "+task_state_name(t.state);
