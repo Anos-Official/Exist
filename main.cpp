@@ -16,6 +16,11 @@
 #include <exception>
 #include <cstring>
 #include <cstddef>
+#include <functional>
+#include <deque>
+#include <set>
+#include <queue>
+#include <limits>
 using Id=uint32_t; using Sym=uint32_t;
 constexpr Id NONE=UINT32_MAX;
 constexpr Sym TAG_FREE=(1u<<29)-1;
@@ -387,20 +392,38 @@ struct Engine {
 // Stable named slots expose focused operations without scanning other systems.
 struct Slots {
     Engine& e;std::unordered_map<std::string,Id> values;
-    void set(const std::string& name,Id id){if(!e.a.valid(id))throw std::runtime_error("invalid slot value");values[name]=id;}
+    std::function<void(const std::vector<std::string>&)> on_change{};
+    // Structural equality (not allocation identity) defines a publication.
+    void set(const std::string& name,Id id){
+        if(!e.a.valid(id))throw std::runtime_error("invalid slot value");
+        auto i=values.find(name);if(i!=values.end()&&e.a.equal(i->second,id))return;
+        values[name]=id;if(on_change)on_change({name});
+    }
     Id get(const std::string& name)const{auto i=values.find(name);if(i==values.end())throw std::runtime_error("unknown slot "+name);return i->second;}
-    bool apply(const std::string& name){Id old=get(name);auto next=e.rewrite(old);if(!next)return false;values.at(name)=*next;return true;}
-    void reduce(const std::string& name){Id next=e.normalize(get(name));values.at(name)=next;}
+    void commit(const std::vector<std::string>& names,const Id* ids){
+        std::vector<std::string> changed;std::array<bool,3> replace{};
+        if(names.size()>3)throw std::runtime_error("too many committed slots");
+        // Check every name/value/equality before publishing any replacement.
+        for(size_t i=0;i<names.size();++i){
+            if(!e.a.valid(ids[i]))throw std::runtime_error("invalid slot value");
+            for(size_t j=0;j<i;++j)if(names[j]==names[i])throw std::runtime_error("duplicate slot");
+            replace[i]=!e.a.equal(get(names[i]),ids[i]);if(replace[i])changed.push_back(names[i]);
+        }
+        for(size_t i=0;i<names.size();++i)if(replace[i])values.at(names[i])=ids[i];
+        if(on_change&&!changed.empty())on_change(changed);
+    }
+    bool apply(const std::string& name){Id old=get(name);auto next=e.rewrite(old);if(!next)return false;set(name,*next);return true;}
+    void reduce(const std::string& name){Id next=e.normalize(get(name));set(name,next);}
     bool exchange(const std::string& first,const std::string& second){
         if(first==second)throw std::runtime_error("exchange requires distinct slots");
         Id x=get(first),y=get(second);
         Sym world=e.a.symbol("World");Id args[]={x,y};
         auto next=e.project(world,args,2,world,2);if(!next)return false;
-        // Validate before publishing either value. Single-controller commit.
-        values.at(first)=(*next)[0];values.at(second)=(*next)[1];return true;
+        commit({first,second},next->data());return true;
     }
-    size_t collect(){std::vector<Id> roots;for(const auto& entry:values)roots.push_back(entry.second);return e.a.collect(roots);}
+    size_t collect(std::vector<Id> roots={}){for(const auto& entry:values)roots.push_back(entry.second);return e.a.collect(roots);}
 };
+#include "scheduler.hpp"
 void check(bool ok,const char* name){if(!ok)throw std::runtime_error(std::string("FAIL: ")+name);std::cout<<"PASS: "<<name<<'\n';}
 // Compile a Turing transition. The two lists store nearest cells first.
 void transition(Engine& e,const std::string& q,const std::string& read,const std::string& next,const std::string& write,char direction){
@@ -651,6 +674,7 @@ void chain_benchmark(size_t repeats){
     std::cout<<"\nChain benchmark: "<<repeats<<" normalizations of a 32-rule terminating chain, hot cache\n";
     report_samples("EXA bytecode",bytecode);report_samples("EXA fused",fused);std::cout<<"Logical fused steps: "<<e.fused_steps<<'\n';
 }
+#include "scheduler_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct Parser {
     Arena& a; const std::string& line; size_t pos=0;
@@ -666,21 +690,43 @@ struct Parser {
 };
 void run_file(const std::string& path,Backend backend=Backend::Native){
     std::ifstream in(path);if(!in)throw std::runtime_error("cannot open "+path);
-    Arena a;Engine e(a,backend);Slots slots{e,{}};std::string line;size_t n=0;
+    Arena a;Engine e(a,backend);Slots slots{e,{}};Frontier frontier(slots);std::string line;size_t n=0;
     while(std::getline(in,line)){++n;Parser p(a,line);p.ws();if(p.pos==line.size()||line[p.pos]=='#')continue;
-        try{auto command=p.name();if(command=="rule"){auto lhs=p.expr();if(!p.eat("=>"))throw std::runtime_error("expected =>");auto rhs=p.expr();p.end();e.add(std::move(lhs),std::move(rhs));}
+        try{auto command=p.name();if(command=="rule"){auto lhs=p.expr();if(!p.eat("=>"))throw std::runtime_error("expected =>");auto rhs=p.expr();p.end();e.add(std::move(lhs),std::move(rhs));frontier.rule_added();}
         else if(command=="run"||command=="step"){auto expr=p.expr();p.end();auto root=p.ground(expr);auto result=command=="run"?e.normalize(root):e.step(root).value_or(root);std::cout<<a.show(result)<<'\n';}
         else if(command=="slot"){auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto expression=p.expr();p.end();slots.set(name,p.ground(expression));}
         else if(command=="apply"||command=="reduce"||command=="show"){auto name=p.name();p.end();if(command=="apply")slots.apply(name);else if(command=="reduce")slots.reduce(name);std::cout<<a.show(slots.get(name))<<'\n';}
         else if(command=="exchange"){auto first=p.name(),second=p.name();p.end();std::cout<<(slots.exchange(first,second)?"committed":"no match")<<'\n';}
-        else if(command=="collect"){p.end();std::cout<<"reclaimed "<<slots.collect()<<" nodes; live "<<a.live()<<'\n';}
-        else throw std::runtime_error("expected rule, run, step, slot, apply, reduce, show, exchange or collect");}
+        else if(command=="spawn"){
+            auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto expression=p.expr();std::vector<std::string> deps;
+            p.ws();if(p.pos<p.line.size()&&p.line[p.pos]!='#'){
+                if(p.name()!="on")throw std::runtime_error("expected on");
+                do{deps.push_back(p.name());}while(p.eat(","));
+            }
+            p.end();frontier.spawn(name,p.ground(expression),std::move(deps));
+        }
+        else if(command=="pump"){
+            p.ws();size_t budget=1000;
+            if(p.pos<p.line.size()&&p.line[p.pos]!='#'){auto value=p.name();size_t used=0;auto n=std::stoull(value,&used);if(used!=value.size()||n>1000000)throw std::runtime_error("pump budget must be 0..1000000");budget=static_cast<size_t>(n);}
+            p.end();auto result=frontier.pump(budget);std::cout<<"pump turns="<<result.turns<<" tick="<<result.tick<<" "<<(result.idle?"idle":"pending")<<'\n';
+        }
+        else if(command=="task"||command=="wake"||command=="cancel"||command=="forget"){
+            auto name=p.name();p.end();auto id=frontier.lookup(name);
+            if(command=="task")std::cout<<frontier.describe(id)<<'\n';
+            else if(command=="wake")std::cout<<(frontier.wake(id)?"woken":"no change")<<'\n';
+            else if(command=="cancel")std::cout<<(frontier.cancel(id)?"cancelled":"no change")<<'\n';
+            else frontier.forget(id);
+        }
+        else if(command=="frontier"){p.end();std::cout<<frontier.summary()<<'\n';}
+        else if(command=="tasks"){p.end();for(size_t i=0;i<frontier.tasks.size();++i)if(!frontier.tasks[i].name.empty())std::cout<<frontier.describe(i)<<'\n';}
+        else if(command=="collect"){p.end();std::cout<<"reclaimed "<<frontier.collect()<<" nodes; live "<<a.live()<<'\n';}
+        else throw std::runtime_error("unknown EXA command");}
         catch(const std::exception& error){throw std::runtime_error(path+":"+std::to_string(n)+": "+error.what());}
     }
 }
 int main(int argc,char** argv){try{
     if(argc==3&&(std::string(argv[1])=="--run"||std::string(argv[1])=="--interpret"||std::string(argv[1])=="--bytecode")){run_file(argv[2],std::string(argv[1])=="--run"?Backend::Native:std::string(argv[1])=="--bytecode"?Backend::Compiled:Backend::Interpreted);return 0;}
     if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--bytecode file|--interpret file]");
-    demos();differential_tests();performance_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
-    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));
+    demos();differential_tests();performance_tests();scheduler_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

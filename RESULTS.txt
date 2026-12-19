@@ -43,63 +43,100 @@ PASS: fusion preserves observable single-step transitions
 PASS: fused chain retains logical step budget
 PASS: fused plans invalidated by new rules
 PASS: fusion rejects cyclic chains
+PASS: frontier parks unmatched continuations without polling
+PASS: unrelated slot publication does not wake coroutine
+PASS: slot publication resumes conditional atomic transaction
+PASS: multi-slot publication deduplicates wakes and exposes full commit
+PASS: explicit wait ignores its own atomic publication
+PASS: identical structural publication does not wake waiters
+PASS: explicit wait resumes on later change
+PASS: unrelated rule registration leaves unmatched task parked
+PASS: rule epoch wakes unmatched but not explicit wait tasks
+PASS: manual wake retries a parked continuation
+PASS: logical timer suspends continuation at specified tick
+PASS: idle scheduler jumps to next timer without polling
+PASS: cancel removes sleeping task and ignores stale timer
+PASS: forgotten names reusable without reusing queued task IDs
+PASS: equal logical timer deadlines
+PASS: equal timers resume in FIFO registration order
+PASS: zero delay yields without sleeping
+PASS: FIFO yield gives each ready coroutine one atomic turn
+PASS: round-robin coroutine order deterministic
+PASS: invalid directive faults one task without publishing slot changes
+PASS: fork produces independently scheduled continuation
+PASS: GC retains suspended compound continuation
+PASS: GC retains completed coroutine result
+PASS: bounded pump yields control even for infinite coroutine
+PASS: scheduled turns execute generated grouped native code
+PASS: frontier scheduler scan/indexed and backend equivalence
 PASS: compiled kernel agrees for all 8 inputs
 
 Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms
-Input and root construction excluded; rule load/compile: 4.463 us; specialization setup: 1.482 us
+Input and root construction excluded; rule load/compile: 4.428 us; specialization setup: 1.581 us
 Checksum: 625990; node size: 20 bytes; arena nodes: 10
-        EXA interpreted median=50.069 min=48.946 max=52.533
-           EXA bytecode median=41.365 min=40.732 max=50.058
-         EXA native JIT median=45.865 min=44.785 max=48.851
-  EXA adaptive dispatch median=28.623 min=28.243 max=30.059
-        EXA specialized median=0.338 min=0.337 max=0.355
-       Native C++ logic median=0.191 min=0.184 max=0.215
-         Native C++ LUT median=0.446 min=0.417 max=0.493
+        EXA interpreted median=52.269 min=50.373 max=53.361
+           EXA bytecode median=43.582 min=42.892 max=53.284
+         EXA native JIT median=46.264 min=45.192 max=50.993
+  EXA adaptive dispatch median=30.026 min=29.098 max=32.301
+        EXA specialized median=0.328 min=0.328 max=0.359
+       Native C++ logic median=0.203 min=0.184 max=0.258
+         Native C++ LUT median=0.434 min=0.417 max=0.506
 Native generated functions: 8; code bytes: 1736; native calls: 7999496; proven constant hits: 8000008
 
 Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms
 Same push/pop sequence and rolling checksum; term construction, adaptive compilation and periodic GC included.
 Checksum: 12992634988944284953
-   EXA interpreted + GC median=12.160 min=11.853 max=12.531
-    setup median=21.549 us; arena slots=2626; live=1700; slot storage=52520 bytes
-      EXA bytecode + GC median=9.464 min=8.884 max=9.590
-    setup median=22.174 us; arena slots=2626; live=1700; slot storage=52520 bytes
-     EXA bytecode no GC median=11.813 min=10.785 max=14.480
-    setup median=21.048 us; arena slots=250011; live=250011; slot storage=5000220 bytes
-        EXA native + GC median=8.392 min=7.970 max=9.689
-    setup median=25.143 us; arena slots=2128; live=1241; slot storage=42560 bytes; native functions=2; code bytes=588; native calls=99874; hot record hits=59482; grouped calls=0
- EXA projected bytecode median=5.765 min=5.658 max=6.831
-    setup median=21.696 us; arena slots=578; live=356; slot storage=11560 bytes
-   EXA projected native median=3.613 min=3.505 max=4.557
-    setup median=19.946 us; arena slots=379; live=175; slot storage=7580 bytes; native functions=1; code bytes=548; native calls=99937; hot record hits=22618; grouped calls=99937
-       Native C++ stack median=0.414 min=0.400 max=0.434
+   EXA interpreted + GC median=12.579 min=11.883 max=13.546
+    setup median=24.837 us; arena slots=2626; live=1700; slot storage=52520 bytes
+      EXA bytecode + GC median=9.316 min=8.963 max=10.738
+    setup median=24.346 us; arena slots=2626; live=1700; slot storage=52520 bytes
+     EXA bytecode no GC median=11.654 min=11.298 max=12.347
+    setup median=21.963 us; arena slots=250011; live=250011; slot storage=5000220 bytes
+        EXA native + GC median=8.411 min=8.287 max=8.705
+    setup median=24.416 us; arena slots=2128; live=1241; slot storage=42560 bytes; native functions=2; code bytes=588; native calls=99874; hot record hits=59482; grouped calls=0
+ EXA projected bytecode median=6.133 min=5.886 max=6.593
+    setup median=23.490 us; arena slots=578; live=356; slot storage=11560 bytes
+   EXA projected native median=3.865 min=3.706 max=4.067
+    setup median=22.409 us; arena slots=379; live=175; slot storage=7580 bytes; native functions=1; code bytes=548; native calls=99937; hot record hits=22618; grouped calls=99937
+       Native C++ stack median=0.443 min=0.413 max=0.499
     setup median=0.045 us
 
 Chain benchmark: 20000 normalizations of a 32-rule terminating chain, hot cache
-           EXA bytecode median=20.237 min=20.138 max=22.206
-              EXA fused median=0.115 min=0.114 max=0.133
+           EXA bytecode median=20.549 min=20.114 max=22.207
+              EXA fused median=0.117 min=0.116 max=0.201
 Logical fused steps: 5120000
 
-Fresh v0.2 reference run on the same host (original v0.2 executable):
-Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms
-Input and root construction excluded; rule load/compile: 4.092 us; specialization setup: 1.454 us
-Checksum: 625990; node size: 24 bytes; arena nodes: 10
-        EXA interpreted median=45.843 min=45.318 max=48.657
-           EXA bytecode median=35.564 min=35.018 max=47.384
-        EXA specialized median=0.353 min=0.337 max=0.402
-       Native C++ logic median=0.190 min=0.187 max=0.237
-         Native C++ LUT median=0.448 min=0.429 max=0.483
+Frontier benchmark: 2048 parked continuations, 256 publications (sparse), seven runs, ms
+       Full waiter scan median=3.326 min=3.138 max=3.781
+    setup median=0.777 ms; watcher visits=491648; actual turns=256; wakes=256; checksum=32896
+       Indexed frontier median=0.082 min=0.076 max=0.139
+    setup median=0.972 ms; watcher visits=256; actual turns=256; wakes=256; checksum=32896
 
-Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms
-Same push/pop sequence and rolling checksum; term construction and periodic GC included.
-Checksum: 12992634988944284953
-   EXA interpreted + GC median=9.968 min=9.843 max=10.060
-    setup median=15.342 us; arena slots=2626; live=1700; slot storage=63024 bytes
-      EXA bytecode + GC median=6.971 min=6.805 max=7.113
-    setup median=16.591 us; arena slots=2626; live=1700; slot storage=63024 bytes
-     EXA bytecode no GC median=9.274 min=9.164 max=12.747
-    setup median=16.688 us; arena slots=250011; live=250011; slot storage=6000264 bytes
-       Native C++ stack median=0.401 min=0.380 max=0.710
-    setup median=0.069 us
+Frontier benchmark: 2048 parked continuations, 1 publications (dense), seven runs, ms
+       Full waiter scan median=0.254 min=0.234 max=0.283
+    setup median=0.476 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
+       Indexed frontier median=0.275 min=0.273 max=0.300
+    setup median=0.608 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
 
-Validation: all three CLI backends agree on symbolic output (collection counts differ); portable native-disabled build passed; ASan/UBSan passed with leak detection disabled; Win64 register/stack ABI simulated with GCC ms_abi on Linux and all tests/checksums passed. Actual Windows OS API/MSVC build not run here.
+Scheduler example (adaptive native backend):
+pump turns=1 tick=1 pending
+receiver waiting Receive
+pump turns=1 tick=2 pending
+producer sleeping Send due=5
+reclaimed 1 nodes; live 8
+pump turns=2 tick=7 idle
+receiver done Hello
+producer done Sent
+Empty
+Cons(Hello, Nil)
+pump turns=3 tick=10 idle
+family done ParentResult
+family.1 done ChildResult
+pump turns=3 tick=13 pending
+spinner ready Spin
+cancelled
+spinner cancelled
+reclaimed 9 nodes; live 15
+frontier tick=13 ready=0 waiting=0 sleeping=0 done=3 cancelled=1 faulted=0 attempts=10 commits=9 wakes=2 watcher_visits=1
+
+Validation: portable native-disabled build and ASan/UBSan passed, leak detection disabled. Existing and scheduler CLI examples agree across adaptive, bytecode and interpreter after excluding collection counts. Windows build not exercised for v0.4.

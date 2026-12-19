@@ -1,0 +1,216 @@
+#pragma once
+// Frontier scheduling: a coroutine is a rooted continuation term, not a
+// suspended C++ stack. One successful Resume -> Commit is its atomic turn.
+enum class TaskState {Ready,Running,Waiting,Sleeping,Done,Cancelled,Faulted};
+enum class WakeMode {Indexed,Scan};
+inline const char* task_state_name(TaskState s){
+    switch(s){case TaskState::Ready:return "ready";case TaskState::Running:return "running";
+    case TaskState::Waiting:return "waiting";case TaskState::Sleeping:return "sleeping";
+    case TaskState::Done:return "done";case TaskState::Cancelled:return "cancelled";
+    case TaskState::Faulted:return "faulted";}return "unknown";
+}
+struct Frontier {
+    using TaskId=size_t;
+    static constexpr size_t MAX_TASKS=100000;
+    struct Task {
+        std::string name;Id continuation=NONE;std::vector<std::string> slots;
+        TaskState state=TaskState::Ready;bool unmatched=false;uint64_t due=0,ticket=0;
+        std::string error;
+    };
+    struct Timer {
+        uint64_t due,ticket;TaskId id;
+        bool operator<(const Timer& other)const{
+            return due!=other.due?due>other.due:ticket>other.ticket;
+        }
+    };
+    struct Stats {uint64_t attempts=0,commits=0,parks=0,wakes=0,watch_checks=0,faults=0;};
+    struct Pump {size_t turns;uint64_t tick;bool idle;};
+    Slots& slots;Engine& e;Arena& a;WakeMode mode;
+    Sym resume,commit,yield,wait,after,done,fork_tag;
+    std::vector<Task> tasks;
+    std::unordered_map<std::string,TaskId> names;
+    std::deque<TaskId> ready;
+    std::set<TaskId> parked;
+    std::unordered_map<std::string,std::set<TaskId>> watchers;
+    std::priority_queue<Timer> timers;
+    uint64_t tick=0,ticket=0,fork_serial=0;Stats stats;
+    explicit Frontier(Slots& systems,WakeMode m=WakeMode::Indexed):
+        slots(systems),e(systems.e),a(e.a),mode(m),resume(a.symbol("Resume")),
+        commit(a.symbol("Commit")),yield(a.symbol("Yield")),wait(a.symbol("Wait")),
+        after(a.symbol("After")),done(a.symbol("Done")),fork_tag(a.symbol("Fork")){
+        if(slots.on_change)throw std::runtime_error("slot observer already attached");
+        slots.on_change=[this](const std::vector<std::string>& changed){publish(changed);};
+    }
+    Frontier(const Frontier&)=delete;Frontier& operator=(const Frontier&)=delete;
+    ~Frontier(){slots.on_change={};}
+    TaskId lookup(const std::string& name)const{
+        auto found=names.find(name);if(found==names.end())throw std::runtime_error("unknown task "+name);return found->second;
+    }
+    TaskId spawn(std::string name,Id continuation,std::vector<std::string> deps={}){
+        if(tasks.size()>=MAX_TASKS)throw std::runtime_error("task budget exhausted");
+        if(names.count(name))throw std::runtime_error("duplicate task "+name);
+        if(!a.valid(continuation)||deps.size()>3)throw std::runtime_error("invalid task continuation/dependencies");
+        for(size_t i=0;i<deps.size();++i){slots.get(deps[i]);for(size_t j=0;j<i;++j)if(deps[j]==deps[i])throw std::runtime_error("duplicate task dependency");}
+        TaskId id=tasks.size();tasks.push_back({std::move(name),continuation,std::move(deps),TaskState::Ready,false,0,0,{}});
+        names.emplace(tasks.back().name,id);ready.push_back(id);return id;
+    }
+    void park(TaskId id,bool unmatched){
+        auto& t=tasks[id];t.state=TaskState::Waiting;t.unmatched=unmatched;
+        parked.insert(id);if(mode==WakeMode::Indexed)for(const auto& name:t.slots)watchers[name].insert(id);
+        ++stats.parks;
+    }
+    void unpark(TaskId id){
+        auto& t=tasks[id];parked.erase(id);t.unmatched=false;
+        if(mode==WakeMode::Indexed)for(const auto& name:t.slots){
+            auto it=watchers.find(name);if(it!=watchers.end()){it->second.erase(id);if(it->second.empty())watchers.erase(it);}
+        }
+    }
+    void enqueue(TaskId id){tasks[id].state=TaskState::Ready;ready.push_back(id);}
+    // Publication happens after all slot values have been installed. The
+    // watcher frontier is deduplicated and ordered by task creation ID.
+    void publish(const std::vector<std::string>& changed){
+        std::vector<TaskId> wake;
+        if(mode==WakeMode::Indexed){
+            for(const auto& name:changed){auto it=watchers.find(name);if(it==watchers.end())continue;
+                for(auto id:it->second){wake.push_back(id);++stats.watch_checks;}
+                // Every subscriber of this publication will leave the frontier.
+                // Detach once rather than erase each ID separately.
+                watchers.erase(it);
+            }
+            if(changed.size()>1){std::sort(wake.begin(),wake.end());wake.erase(std::unique(wake.begin(),wake.end()),wake.end());}
+        }else{
+            for(auto id:parked){++stats.watch_checks;const auto& deps=tasks[id].slots;
+                bool affected=false;for(const auto& name:changed)if(std::find(deps.begin(),deps.end(),name)!=deps.end()){affected=true;break;}
+                if(affected)wake.push_back(id);
+            }
+        }
+        for(auto id:wake){unpark(id);enqueue(id);++stats.wakes;}
+    }
+    // New rules can make a previously unmatched continuation runnable even
+    // without a slot publication. Explicit Wait tasks are not woken by this.
+    void rule_added(){
+        if(e.rules.empty())return;
+        const auto& pattern=e.rules.back().before;
+        if(pattern.var<0&&pattern.tag!=resume)return;
+        std::vector<TaskId> wake;
+        for(auto id:parked)if(tasks[id].unmatched&&(pattern.var>=0||pattern.args.size()==tasks[id].slots.size()+1))wake.push_back(id);
+        for(auto id:wake){unpark(id);enqueue(id);++stats.wakes;}
+    }
+    bool wake(TaskId id){
+        auto& t=tasks.at(id);
+        if(t.state==TaskState::Waiting){unpark(id);enqueue(id);++stats.wakes;return true;}
+        if(t.state==TaskState::Sleeping){enqueue(id);++stats.wakes;return true;}
+        return false;
+    }
+    bool cancel(TaskId id){
+        auto& t=tasks.at(id);
+        if(t.state!=TaskState::Ready&&t.state!=TaskState::Waiting&&t.state!=TaskState::Sleeping)return false;
+        if(t.state==TaskState::Waiting)unpark(id);
+        t.state=TaskState::Cancelled;t.continuation=NONE;return true;
+    }
+    bool terminal(TaskState state)const{return state==TaskState::Done||state==TaskState::Cancelled||state==TaskState::Faulted;}
+    // Terminal metadata can be discarded, but task IDs are not recycled; no
+    // stale ready entry or timer can ever refer to a new task.
+    void forget(TaskId id){
+        auto& t=tasks.at(id);if(!terminal(t.state))throw std::runtime_error("task must be terminal before forget");
+        names.erase(t.name);t.name.clear();t.continuation=NONE;t.slots.clear();t.error.clear();
+    }
+    void clean_timers(){
+        while(!timers.empty()){
+            auto top=timers.top();const auto& t=tasks[top.id];
+            if(t.state==TaskState::Sleeping&&t.ticket==top.ticket)break;
+            timers.pop();
+        }
+    }
+    void release_timers(){
+        clean_timers();
+        while(!timers.empty()&&timers.top().due<=tick){
+            auto item=timers.top();timers.pop();enqueue(item.id);++stats.wakes;clean_timers();
+        }
+    }
+    void clean_ready(){while(!ready.empty()&&tasks[ready.front()].state!=TaskState::Ready)ready.pop_front();}
+    uint64_t delay(Id id)const{
+        const Node& n=a.nodes.at(id);if(n.arity)throw std::runtime_error("After delay must be an integer atom");
+        const auto& value=a.labels[n.tag];uint64_t result=0;
+        if(value.empty())throw std::runtime_error("invalid delay");
+        for(char c:value){if(c<'0'||c>'9')throw std::runtime_error("After delay must be an integer atom");
+            result=result*10+static_cast<unsigned>(c-'0');if(result>1000000000ull)throw std::runtime_error("After delay exceeds limit");}
+        return result;
+    }
+    void turn(TaskId id){
+        auto& t=tasks[id];t.state=TaskState::Running;++stats.attempts;
+        try{
+            std::array<Id,4> input{};input[0]=t.continuation;
+            for(size_t i=0;i<t.slots.size();++i)input[i+1]=slots.get(t.slots[i]);
+            auto output=e.project(resume,input.data(),t.slots.size()+1,commit,t.slots.size()+1);
+            if(!output){park(id,true);return;}
+            Node control=a.nodes[(*output)[0]];
+            // Validate the complete continuation directive BEFORE any publication.
+            TaskState next;Id next_term=NONE,child=NONE;uint64_t due=0;
+            std::string child_name;std::vector<std::string> child_slots;
+            if(control.tag==yield&&control.arity==1){next=TaskState::Ready;next_term=control.args[0];}
+            else if(control.tag==wait&&control.arity==1){next=TaskState::Waiting;next_term=control.args[0];}
+            else if(control.tag==after&&control.arity==2){
+                uint64_t d=delay(control.args[0]);if(d>std::numeric_limits<uint64_t>::max()-tick)throw std::runtime_error("logical clock overflow");
+                due=tick+d;next=d?TaskState::Sleeping:TaskState::Ready;next_term=control.args[1];
+            }else if(control.tag==done&&control.arity==1){next=TaskState::Done;next_term=control.args[0];}
+            else if(control.tag==fork_tag&&control.arity==2){
+                if(tasks.size()>=MAX_TASKS)throw std::runtime_error("task budget exhausted");
+                next=TaskState::Ready;next_term=control.args[0];child=control.args[1];child_slots=t.slots;
+                do{child_name=t.name+"."+std::to_string(++fork_serial);}while(names.count(child_name));
+            }else throw std::runtime_error("Commit requires Yield, Wait, After, Done or Fork continuation");
+            // A task does not observe its own changes: it is Running until
+            // the transaction publishes, then enters its new frontier state.
+            slots.commit(t.slots,output->data()+1);++stats.commits;
+            t.continuation=next_term;t.state=next;
+            if(next==TaskState::Ready)enqueue(id);
+            else if(next==TaskState::Waiting)park(id,false);
+            else if(next==TaskState::Sleeping){t.due=due;t.ticket=++ticket;timers.push({due,t.ticket,id});}
+            if(child!=NONE)spawn(std::move(child_name),child,std::move(child_slots));
+        }catch(const std::exception& error){
+            // Invalid rules or directives fault only their task. The normal
+            // validation path rejects before changing any declared slot.
+            // A resource failure after publication is outside logical rollback;
+            // do not leave a faulted task registered in the wait index.
+            if(tasks[id].state==TaskState::Waiting)unpark(id);
+            tasks[id].state=TaskState::Faulted;tasks[id].error=error.what();++stats.faults;
+        }
+    }
+    Pump pump(size_t budget){
+        size_t turns=0;
+        while(turns<budget){
+            release_timers();clean_ready();clean_timers();
+            if(ready.empty()){
+                if(timers.empty())break;
+                tick=std::max(tick,timers.top().due);release_timers();clean_ready();
+                if(ready.empty())break;
+            }
+            auto id=ready.front();ready.pop_front();
+            if(tick==std::numeric_limits<uint64_t>::max())throw std::runtime_error("logical clock exhausted");
+            ++tick;++turns;turn(id);
+        }
+        release_timers();clean_ready();clean_timers();
+        return {turns,tick,ready.empty()&&timers.empty()};
+    }
+    size_t collect(){
+        std::vector<Id> roots;roots.reserve(tasks.size());
+        for(const auto& t:tasks)if(t.continuation!=NONE)roots.push_back(t.continuation);
+        return slots.collect(std::move(roots));
+    }
+    std::string summary()const{
+        std::array<size_t,7> count{};for(const auto& t:tasks)if(!t.name.empty())++count[static_cast<size_t>(t.state)];
+        return "frontier tick="+std::to_string(tick)+" ready="+std::to_string(count[0])+
+            " waiting="+std::to_string(count[2])+" sleeping="+std::to_string(count[3])+
+            " done="+std::to_string(count[4])+" cancelled="+std::to_string(count[5])+
+            " faulted="+std::to_string(count[6])+" attempts="+std::to_string(stats.attempts)+
+            " commits="+std::to_string(stats.commits)+" wakes="+std::to_string(stats.wakes)+
+            " watcher_visits="+std::to_string(stats.watch_checks);
+    }
+    std::string describe(TaskId id)const{
+        const auto& t=tasks.at(id);std::string result=t.name+" "+task_state_name(t.state);
+        if(t.continuation!=NONE)result+=" "+a.show(t.continuation);
+        if(t.state==TaskState::Sleeping)result+=" due="+std::to_string(t.due);
+        if(t.state==TaskState::Faulted)result+=" error="+t.error;
+        return result;
+    }
+};

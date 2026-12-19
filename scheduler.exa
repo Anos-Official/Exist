@@ -1,0 +1,40 @@
+# Coroutines are immutable continuation terms, and the controller schedules
+# one Resume -> Commit transformation per turn.
+rule Resume(Receive, Packet($value), $inbox) => Commit(Done($value), Empty, Cons($value, $inbox))
+rule Resume(Prepare, Empty) => Commit(After(3, Send), Empty)
+rule Resume(Send, Empty) => Commit(Done(Sent), Packet(Hello))
+
+slot network = Empty
+slot inbox = Nil
+spawn receiver = Receive on network, inbox
+spawn producer = Prepare on network
+pump 1
+task receiver
+pump 1
+task producer
+collect
+pump 10
+tasks
+show network
+show inbox
+
+# A coroutine may fork a second continuation. Each gets a fair turn.
+rule Resume(Parent) => Commit(Fork(ParentEnd, Child))
+rule Resume(ParentEnd) => Commit(Done(ParentResult))
+rule Resume(Child) => Commit(Done(ChildResult))
+spawn family = Parent
+pump 10
+task family
+task family.1
+forget family.1
+
+# An explicitly yielded continuation is runnable, even without a slot change.
+rule Resume(Spin) => Commit(Yield(Spin))
+spawn spinner = Spin
+pump 3
+task spinner
+cancel spinner
+task spinner
+collect
+
+frontier

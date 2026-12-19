@@ -1,6 +1,6 @@
-# EXA 0.3 — Exchange Architecture (Exist)
+# EXA 0.4 — Exchange Architecture (Exist)
 
-A single-controller experimental computational model in which user-defined structural transformations are the public instruction interface. EXA 0.3 is a performance milestone: actual x86-64 native code generation, adaptive rule-group compilation, safe fusion, allocation elimination, and compact/shared structural memory. It remains CPU-hosted software, not a fabricated alternative CPU.
+A single-controller experimental computational model in which user-defined structural transformations are the public instruction interface. EXA 0.4 adds Frontier scheduling and structural coroutines atop the v0.3 performance milestone: actual x86-64 native code generation, adaptive rule-group compilation, safe fusion, allocation elimination, and compact/shared structural memory. It remains CPU-hosted software, not a fabricated alternative CPU.
 
 ## Build and run
 
@@ -31,7 +31,7 @@ g++ -std=c++17 -O3 -Wall -Wextra -Wpedantic main.cpp -o exa
 
 No external libraries or separate compiler processes are required. Native generation uses Win64 and Linux System V x64 ABIs. Other platforms use the bytecode fallback. The native compiler can be disabled explicitly with `cmake -S . -B build -DEXA_ENABLE_NATIVE=OFF` (or `-DEXA_DISABLE_NATIVE` for direct GCC builds). The Win64 calling convention was exercised under GCC on Linux using `-DEXA_TEST_WIN64_ABI` (MS ABI simulation), including native calls and grouped dispatch. Actual Windows OS allocation APIs and the MSVC build were not executed here.
 
-The default benchmark covers 1,000,000 Rule 110 transitions, 100,000 stack transactions and 20,000 normalizations of a 32-rule chain. A numeric argument changes the first workload (1–20 million); the others are capped at 100,000 and 20,000. `--test` runs correctness tests without timing. `--run` selects the adaptive backend by default, `--bytecode` forces portable compiled rules, and `--interpret` forces the reference tree interpreter.
+The default benchmark covers 1,000,000 Rule 110 transitions, 100,000 stack transactions, 20,000 normalizations of a 32-rule chain, and sparse/dense wakeups of 2,048 parked coroutines. A numeric argument changes the first workload (1–20 million); the other workloads are capped at 100,000, 20,000 and 2,048 respectively. `--test` runs correctness tests without timing. `--run` selects the adaptive backend by default, `--bytecode` forces portable compiled rules, and `--interpret` forces the reference tree interpreter.
 
 ## Programming model (unchanged)
 
@@ -64,6 +64,25 @@ collect
 
 No-match exchanges leave both slots unchanged. Invalid output shape or duplicate slot names are rejected. This is single-controller logical atomicity, not external device or filesystem atomicity. Storage diagnostics may differ between backends; symbolic behavior is preserved.
 
+## Frontier scheduling (new in v0.4)
+
+A coroutine is an ordinary continuation term plus the names of up to three system slots. A scheduled turn uses the same controller and native projection path as any other transformation: `Resume(continuation, slots...) => Commit(directive, new_slots...)`.
+
+```text
+rule Resume(Receive, Packet($x)) => Commit(Done($x), Empty)
+slot network = Empty
+spawn receiver = Receive on network
+pump 1
+task receiver
+slot network = Packet(Hello)
+pump 1
+task receiver
+```
+
+The first attempt has no matching rule, so the coroutine suspends without polling. The subsequent publication wakes only the subscribed coroutine; the second attempt consumes the packet and completes. The continuation is an arena root, so a parked coroutine has no private native execution stack.
+
+Use `Yield(next)`, `Wait(next)`, `After(ticks,next)`, `Done(result)`, or `Fork(parent,child)` as the first child of Commit. Read [SCHEDULING.md](SCHEDULING.md) for the full grammar, deterministic scheduling/transaction semantics, lifecycle, complexity, prior art, and benchmark methodology. Run `exa --run scheduler.exa` (Windows: `.\build\Release\exa.exe --run scheduler.exa`) to see a timer, automatic blocking, atomic packet transfer, forking, cancellation and GC.
+
 ## Performance architecture
 
 ### Native compilation
@@ -92,13 +111,13 @@ Garbage collection remains explicit mark/sweep with stable live handles and free
 
 ## Verification and measurements
 
-`RESULTS.txt` contains an actual GCC hosted Linux x64 run; `RESULTS_v0.1.txt` and `RESULTS_v0.2.txt` preserve prior measurements. Correctness checks cover the original model, 2,000 differential cases comparing interpreter/bytecode/native execution, actual generated-code execution, native wildcard rules, hot group dispatch and invalidation, GC, hot record sharing, projection fallback/shape rejection, fusion budgets/cycles, and all finite truth-table outputs. The three CLI backends are tested for matching symbolic output; GC counts can differ. The native-disabled fallback, ASan/UBSan (leak detection disabled), and simulated Win64 ABI builds also passed. `RESULTS.txt` includes a fresh v0.2 run on the same host.
+`RESULTS.txt` contains an actual GCC hosted Linux x64 run; `RESULTS_v0.1.txt`, `RESULTS_v0.2.txt` and `RESULTS_v0.3.txt` preserve prior measurements. Correctness checks cover the original model, 2,000 differential cases comparing interpreter/bytecode/native execution, actual generated-code execution, native wildcard rules, hot group dispatch and invalidation, GC, hot record sharing, projection fallback/shape rejection, fusion budgets/cycles, and all finite truth-table outputs. The three CLI backends are tested for matching symbolic output; GC counts can differ. The native-disabled fallback, ASan/UBSan (leak detection disabled), and simulated Win64 ABI builds also passed. `RESULTS.txt` includes a fresh v0.2 run on the same host.
 
 - **Rule 110:** the same packed inputs and checksum as before, seven measured runs after warmup; the native JIT row deliberately forces generated code even when shape-proven constant dispatch is cheaper, and the adaptive row demonstrates the default strategy. Prebuilt roots, input generation and JIT warmup are excluded from these timings. The finite specialization is still measured separately. Native C++ logic and lookup remain the baseline.
 - **Stateful stack:** same deterministic operation stream, 35 rules, rolling checksum and baseline as v0.2. Fresh setup per run is recorded separately. Adaptive compilation, record allocations and periodic GC every 1,024 transactions are included in the timed region. Projected rows use the same rule semantics with an explicit consumer output shape, not handwritten stack instructions.
 - **Atomic chain:** hot-cache repeated normalization of a 32-rule terminating chain. The fused row reuses the proven complete plan. This illustrates repeated work removal, not a generic native speedup.
-- Node storage is logical allocated slots times sizeof(Node), not total process RAM. Native emitted code byte counts exclude OS page rounding, native context, dispatch metadata, other heap overhead and stack space. Native C++ remains the strongest baseline, not an interpreter.
+- Node storage is logical allocated slots times sizeof(Node), not total process RAM. Native emitted code byte counts exclude OS page rounding, native context, dispatch metadata, other heap overhead and stack space. Native C++ remains the strongest compute baseline, not an interpreter. Frontier's separate scheduler benchmark compares dependency-indexed publication against scanning the parked-task set using the same transformation backend.
 
 ## Limits
 
-Single-threaded; trusted rule files only, not a complete security sandbox. Native code generation is x64-specific and depends on executable-memory policy. The compiler has bounded registers (1,024), four children per node, 16 variables, 64-level rule depth, 512-level traversal depth, one million arena slots, and a 1,000-step normalization budget. Compiled contexts and cache state are not thread safe. No hardware backend, automated cross-platform performance tuner, arbitrary recursive fusion, SIMD compiler or full typed memory-layout inference is implemented. EXA remains slower than optimized native C++ on the measured general workloads. The relevant goal is reducing total work, not claiming silicon-level superiority from hosted benchmark results.
+Single-threaded; trusted rule files only, not a complete security sandbox. Native code generation is x64-specific and depends on executable-memory policy. The compiler has bounded registers (1,024), four children per node, 16 variables, 64-level rule depth, 512-level traversal depth, one million arena slots, and a 1,000-step normalization budget. Compiled contexts and cache state are not thread safe. No hardware backend, automated cross-platform performance tuner, arbitrary recursive fusion, SIMD compiler or full typed memory-layout inference is implemented. Frontier is cooperative, has logical time rather than real-time deadlines, and has no OS thread parallelism; it retains a fixed three-slot turn boundary and requires explicit safe-point collection. EXA remains slower than optimized native C++ on the measured general workloads. The relevant goal is reducing total work, not claiming silicon-level superiority from hosted benchmark results.
