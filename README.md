@@ -1,35 +1,39 @@
-# EXA 0.2 — Exchange Architecture (Exist)
+# EXA 0.3 — Exchange Architecture (Exist)
 
-EXA is an experimental CPU-hosted alternative computational model: a single controller changes structured state using user-defined rules, rather than exposing a fixed arithmetic/branch ISA. It is not silicon or a conventional CPU emulator performance claim. The software has no external dependencies and uses C++17.
+A single-controller experimental computational model in which user-defined structural transformations are the public instruction interface. EXA 0.3 is a performance milestone: actual x86-64 native code generation, adaptive rule-group compilation, safe fusion, allocation elimination, and compact/shared structural memory. It remains CPU-hosted software, not a fabricated alternative CPU.
 
 ## Build and run
 
-Windows, from Developer PowerShell inside this repository (Visual Studio C++ Build Tools and CMake):
+Windows x64, Developer PowerShell, Visual Studio C++ Build Tools and CMake:
 
 ```powershell
+git pull
 cmake -S . -B build
 cmake --build build --config Release
 .\build\Release\exa.exe
 .\build\Release\exa.exe --test
 .\build\Release\exa.exe --run examples.exa
+.\build\Release\exa.exe --bytecode examples.exa
 .\build\Release\exa.exe --interpret examples.exa
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-GCC/Clang on Linux/macOS (or MinGW):
+Linux x64, GCC or Clang:
 
 ```sh
 g++ -std=c++17 -O3 -Wall -Wextra -Wpedantic main.cpp -o exa
 ./exa
 ./exa --test
 ./exa --run examples.exa
+./exa --bytecode examples.exa
 ./exa --interpret examples.exa
-./exa 5000000
 ```
 
-Default execution runs tests and benchmarks one million Rule 110 transitions and 100,000 stack transactions. The numeric argument changes the cell count (1–20 million); stack transactions are capped at 100,000. `--test` runs built-in correctness checks without the benchmarks. `--run` uses the compiled backend; `--interpret` uses the retained tree interpreter as a reference (the controller still prepares compiled rules at load time).
+No external libraries or separate compiler processes are required. Native generation uses Win64 and Linux System V x64 ABIs. Other platforms use the bytecode fallback. The native compiler can be disabled explicitly with `cmake -S . -B build -DEXA_ENABLE_NATIVE=OFF` (or `-DEXA_DISABLE_NATIVE` for direct GCC builds). The Win64 calling convention was exercised under GCC on Linux using `-DEXA_TEST_WIN64_ABI` (MS ABI simulation), including native calls and grouped dispatch. Actual Windows OS allocation APIs and the MSVC build were not executed here.
 
-## Rule language
+The default benchmark covers 1,000,000 Rule 110 transitions, 100,000 stack transactions and 20,000 normalizations of a 32-rule chain. A numeric argument changes the first workload (1–20 million); the others are capped at 100,000 and 20,000. `--test` runs correctness tests without timing. `--run` selects the adaptive backend by default, `--bytecode` forces portable compiled rules, and `--interpret` forces the reference tree interpreter.
+
+## Programming model (unchanged)
 
 ```text
 rule Add(Zero, $b) => $b
@@ -37,15 +41,7 @@ rule Add(S($a), $b) => S(Add($a, $b))
 run Add(S(S(Zero)), S(Zero))
 ```
 
-Result: `S(S(S(Zero)))`.
-
-- Symbols are case-sensitive; identifiers contain letters, digits, underscores, or dots.
-- Variables begin with `$` and are local to their rule. Repeated variables require structural equality; RHS variables must be bound on the LHS.
-- Rules are ordered; the first matching rule wins. No matches at the root cause a left-to-right recursive search for nested rewrites.
-- `step TERM` evaluates one rewrite; `run TERM` normalizes until no more matches, subject to a budget.
-- One command per line; comments begin with `#`.
-
-### Addressed system state (new in v0.2)
+Result: `S(S(S(Zero)))`. One command per line; comments start with `#`. Variables are local to rules and repeated variables require structural equality. Replacement variables must be bound on the left. Source order determines the first matching rule. Normalization is leftmost-outermost; `step TERM` exposes one logical rewrite, `run TERM` normalizes up to its budget.
 
 ```text
 rule World(Packet($data), $inbox) => World(Empty, Cons($data, $inbox))
@@ -57,56 +53,52 @@ show storage
 collect
 ```
 
-Result: `committed`, `Empty`, `Cons(Hello, Nil)`, then collection statistics.
-
-| Command | Semantics |
+| Command | Behavior |
 |---|---|
-| `slot NAME = TERM` | Create or replace persistent named state |
-| `show NAME` | Print named state |
-| `apply NAME` | Apply at most one root-level rule to the named slot and print it |
-| `reduce NAME` | Normalize the named slot (including nested terms), then print it |
-| `exchange A B` | Evaluate a root-level rule on `World(A-state,B-state)`; commit both replacements if valid |
-| `collect` | Reclaim unreachable non-atom nodes, keeping all named slots and their descendants |
+| `slot NAME = TERM` | Create/replace persistent addressed state |
+| `show NAME` | Print current state |
+| `apply NAME` | Apply a single root-level rule |
+| `reduce NAME` | Normalize named state |
+| `exchange A B` | Root rewrite of virtual World(A-state,B-state); publish both children only after validation |
+| `collect` | Reclaim unreachable non-atom nodes, keeping named roots and their descendants |
 
-An exchange with no match leaves both slots unchanged; a result without exactly two World children is rejected before either slot changes. The two slots must be distinct. This is logical atomicity in a single-threaded controller, not a filesystem or network transaction. Slot names are explicit addresses; unrelated slots are not traversed. The previous `run World(...)` form remains compatible.
+No-match exchanges leave both slots unchanged. Invalid output shape or duplicate slot names are rejected. This is single-controller logical atomicity, not external device or filesystem atomicity. Storage diagnostics may differ between backends; symbolic behavior is preserved.
 
-## New in v0.2
+## Performance architecture
 
-### General rule compiler (register IR, not machine code)
+### Native compilation
 
-Each supported rule is compiled on registration; no finite-domain enumeration is required. The rule compiler emits:
-- **Test**: check a node's tag and arity, then bind its child handles to registers.
-- **Equal**: enforce equality between registers representing repeated source variables.
-- **Build**: construct replacement nodes in postorder from registers. Constant atoms are interned once at compilation.
-- **Result register**: return the completed replacement; captured subtrees are reused without copying.
+The original AST and v0.2 register IR are retained as correctness references. The default backend begins with indexed bytecode and specializes hot execution. After 64 rule attempts, the compiler emits actual x64 code for tag/arity comparisons, child loads, variable captures, repeated-variable equality and postorder output construction. This is not a finite truth-table lookup or a conventional CPU interpreter. Complex equality and arena allocation call C++ helpers; pure matching and register movement are generated instructions.
 
-EXA's public instruction remains the transformation rule. These internal operations are implementation details, not a new public arithmetic ISA. A bounded reusable scratch register array avoids per-rule heap allocation. The interpreter remains a reference backend. This is a general bytecode compiler for the supported term language, not a general native JIT; arbitrary loops still execute via repeated transformations.
+For eligible projected record calls, an entire ordered group of 2–16 rules with the same root and output shape is compiled after 64 calls. One native entry performs ordered matching and output construction. A mismatch branches to the next compiled rule. The input/output envelope is held in the caller's registers/context instead of allocated in the arena. This is a general record-consumer optimization, not a hardcoded stack operation.
 
-### Indexed dispatch
+Executable code is generated from validated IR templates into writable pages, then switched to read/execute permissions (W^X) before execution. Code size is limited by rule/register budgets and the engine has a lifetime cap of 64 native compilations; native group cache holds eight entries. If executable allocation or layout checks fail, the engine continues via portable bytecode. Generated pages are released on destruction/eviction. Helpers catch exceptions before they can unwind across generated frames; errors are rethrown in C++ after return. The emitter uses no external assembly or compiler libraries.
 
-Rules are indexed by root symbol and arity. Variable-root rules are merged with matching indexed rules in original order. A bounded 64-entry direct-mapped shape cache further filters literal immediate-child patterns for root buckets of 3–64 rules without wildcard roots. It checks the entire signature to handle hash collisions and invalidates when rules are added. Deep matching and repeated-variable equality still run. The cache retains candidate IDs, not node handles, so collection cannot invalidate it.
+### Adaptive dispatch
 
-### Reusable structural memory
+The controller uses a bounded dense root index for small symbol IDs, sparse lookup for other symbols, and an exact 64-entry child-shape cache. Where the first applicable rule is proven by shape alone and returns a constant atom, the adaptive backend returns that atom directly; it need not generate or execute code. Deep checks and repeated variables still require matching. Root wildcards retain insertion priority and bypass unsafe fast paths. Adding rules invalidates shape, fusion and group caches.
 
-Nodes are 24 bytes on the measured platform, storing a symbol, arity and four child handles. The mark/sweep collector traces named roots and interned atoms and reuses freed slots. It does not move live nodes, and it retains arena capacity for reuse. Collection is explicit at safe points; the stack benchmark invokes it every 1,024 transactions. Interned symbols/atoms are not reclaimed. The C++ API must provide every externally held root when collecting; stale IDs are invalid and can alias reused storage. The CLI exposes no raw handles.
+### Safe fusion and allocation elimination
 
-### Turing-machine compatibility and finite specialization
+- **Projected transformations:** when a consumer specifies a record output and the compiled rule can prove the input/output envelope is unobservable, it passes input children directly and returns output children without constructing either wrapper. Otherwise it materializes the whole term and performs normal semantics. World exchanges use this path.
+- **Terminating atomic chains:** normalize can memoize a fully known chain of atom-to-atom rules that ends at a normal form. The plan counts every logical step, rejects cycles, checks the original execution budget and invalidates on rule additions. Observably individual `step` calls still execute one rewrite. Arbitrary recursive rewrite fusion is intentionally not claimed.
+- **Grouped native dispatch:** compiles several ordered projected rules into one callable native program, eliminating repeated host dispatch and wrapper allocation.
 
-The prior tape encoder and three-bit truth-table specializer remain. The encoder represents head movement and unbounded tape growth in terms; the implementation has finite memory, depth and execution budgets. Finite specialization is separate from the new compiler and only suitable for small finite domains.
+### Compact memory and hot record sharing
 
-## Validation
+Node storage packs the 29-bit symbol and 3-bit arity into one word, followed by four 32-bit child handles: 20 bytes vs v0.2's 24 bytes. The backend checks the required bit layout before generating machine code. Immutable hot unary/binary records from generated rules are additionally shared through a bounded 256-entry exact constructor cache. Other node shapes use the general arena; this is shape-specific reuse and header packing, not an arbitrary per-type unboxed memory layout. The cache is cleared before reclamation, and correctness does not rely on handle equality.
 
-The built-in suite includes previous tests plus 2,000 generated compiled/interpreted comparisons, repeated-variable structural equality, rule order and wildcard precedence, deep matching with cached shapes, cache invalidation, nested reductions, incremental rule loading, named-slot isolation, invalid exchange rollback, garbage collection and slot reuse. The benchmark additionally checks all eight truth-table outputs. Both backends are run on the example file.
+Garbage collection remains explicit mark/sweep with stable live handles and free-list reuse. All C++ held roots must be supplied at collection safe points; stale IDs may alias reused storage. CLI collection sees all named slots and interned atoms. Node slots are retained rather than returned to the operating system. Raw handles are not exposed in rule files.
 
-`RESULTS.txt` records a real GCC 14.2 hosted Linux run. `RESULTS_v0.1.txt` preserves the earlier measurements.
+## Verification and measurements
 
-- **Rule 110:** same one million pseudorandom packed inputs, prebuilt symbolic roots, seven measured runs after warmup. Separately records rule loading/compilation and finite specialization. Native direct logic and packed lookup are strong baselines.
-- **Stateful stack:** bounded-depth deterministic binary push/pop sequence, with 32 unrelated and three relevant rules. A rolling checksum incorporates each returned value plus final stack contents. Timing includes construction and periodic collection; fresh setup per run is separate. Native C++ vector stack is the optimized direct baseline. Both EXA backends use the same arena/GC; the no-GC row isolates the memory-reuse effect. Reported node slot storage is allocated logical slots times sizeof(Node), not process RSS, vector capacity, or total memory.
+`RESULTS.txt` contains an actual GCC hosted Linux x64 run; `RESULTS_v0.1.txt` and `RESULTS_v0.2.txt` preserve prior measurements. Correctness checks cover the original model, 2,000 differential cases comparing interpreter/bytecode/native execution, actual generated-code execution, native wildcard rules, hot group dispatch and invalidation, GC, hot record sharing, projection fallback/shape rejection, fusion budgets/cycles, and all finite truth-table outputs. The three CLI backends are tested for matching symbolic output; GC counts can differ. The native-disabled fallback, ASan/UBSan (leak detection disabled), and simulated Win64 ABI builds also passed. `RESULTS.txt` includes a fresh v0.2 run on the same host.
 
-The reference interpreter shares v0.2's arena implementation; it is not a byte-for-byte v0.1 executable. The timings measure hosted software, not CPU vs EXA silicon. No claim of universal performance superiority is made.
+- **Rule 110:** the same packed inputs and checksum as before, seven measured runs after warmup; the native JIT row deliberately forces generated code even when shape-proven constant dispatch is cheaper, and the adaptive row demonstrates the default strategy. Prebuilt roots, input generation and JIT warmup are excluded from these timings. The finite specialization is still measured separately. Native C++ logic and lookup remain the baseline.
+- **Stateful stack:** same deterministic operation stream, 35 rules, rolling checksum and baseline as v0.2. Fresh setup per run is recorded separately. Adaptive compilation, record allocations and periodic GC every 1,024 transactions are included in the timed region. Projected rows use the same rule semantics with an explicit consumer output shape, not handwritten stack instructions.
+- **Atomic chain:** hot-cache repeated normalization of a 32-rule terminating chain. The fused row reuses the proven complete plan. This illustrates repeated work removal, not a generic native speedup.
+- Node storage is logical allocated slots times sizeof(Node), not total process RAM. Native emitted code byte counts exclude OS page rounding, native context, dispatch metadata, other heap overhead and stack space. Native C++ remains the strongest baseline, not an interpreter.
 
-## Limits and next milestones
+## Limits
 
-This is single-threaded and intended for trusted rule files only, not a security sandbox. Limits include four children per node, 16 variables per rule, 1,024 compiler registers, 64-level rule depth, 512-level traversal depth, one million allocated arena slots, and a 1,000-step normalization budget. The build has no I/O devices, hardware backend, general native-code generator, automatic rule fusion, or parallel fabric. The collector retains memory capacity and interned atoms. Explicit collection is required in long-running slot programs. The compiler scratch and shape cache are single-controller state, not thread safe.
-
-Next: general native code lowering, safe fusion of chains with explicit observability semantics, more representative stateful workloads, memory and energy measurement, then a hardware feasibility experiment. Native baselines remain substantially faster in these workloads; advancing beyond them is a separate research goal.
+Single-threaded; trusted rule files only, not a complete security sandbox. Native code generation is x64-specific and depends on executable-memory policy. The compiler has bounded registers (1,024), four children per node, 16 variables, 64-level rule depth, 512-level traversal depth, one million arena slots, and a 1,000-step normalization budget. Compiled contexts and cache state are not thread safe. No hardware backend, automated cross-platform performance tuner, arbitrary recursive fusion, SIMD compiler or full typed memory-layout inference is implemented. EXA remains slower than optimized native C++ on the measured general workloads. The relevant goal is reducing total work, not claiming silicon-level superiority from hosted benchmark results.

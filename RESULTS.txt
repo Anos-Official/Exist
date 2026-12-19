@@ -1,4 +1,4 @@
-Environment: hosted Linux, x86_64; g++ (Debian 14.2.0-19) 14.2.0
+Environment: hosted Linux x86_64; g++ (Debian 14.2.0-19) 14.2.0
 Build flags: -std=c++17 -O3 -Wall -Wextra -Wpedantic
 PASS: structural addition (2 + 1 = 3)
 PASS: repeated variables enforce equality
@@ -14,11 +14,14 @@ PASS: Turing tape extends left (1 -> 10)
 PASS: Turing tape extends right
 PASS: Turing move right onto existing cell
 PASS: nonterminating rule stopped by budget
-PASS: 2,000 compiled/interpreted differential cases
+PASS: 2,000 native/bytecode/interpreted differential cases
+PASS: hot rules executed generated x64 machine code
 PASS: compiled repeated variable compares structural equality
 PASS: indexed dispatch preserves wildcard priority
 PASS: shape cache retains deep pattern checks
 PASS: shape cache invalidated when rules are added
+PASS: adaptive shape dispatch proves constant result without running rule
+PASS: adaptive dispatch preserves priority after wildcard registration
 PASS: nested reduction backend equivalence
 PASS: new rules indexed after execution
 PASS: focused two-slot commit, isolation and no-match
@@ -26,42 +29,77 @@ PASS: invalid two-slot replacement leaves both unchanged
 PASS: collector preserves reachable shared state
 PASS: arena reuses reclaimed node slots
 PASS: collector marks shared descendants once
+PASS: native projected rewrite survives GC and arena changes
+PASS: projected no-match preserves rule order
+PASS: projection avoids input and output wrapper allocation
+PASS: native rule-group dispatch preserves source ordering
+PASS: native group invalidates when rules are added
+PASS: projection materializes root for wildcard fallback
+PASS: projection rejects incompatible result shape
+PASS: native wildcard rule preserves root capture
+PASS: hot immutable records reuse identical allocations
+PASS: hot record cache invalidates on reclamation
+PASS: fusion preserves observable single-step transitions
+PASS: fused chain retains logical step budget
+PASS: fused plans invalidated by new rules
+PASS: fusion rejects cyclic chains
 PASS: compiled kernel agrees for all 8 inputs
 
 Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms
-Input and root construction excluded; rule load/compile: 3.828 us; specialization setup: 1.597 us
+Input and root construction excluded; rule load/compile: 4.463 us; specialization setup: 1.482 us
+Checksum: 625990; node size: 20 bytes; arena nodes: 10
+        EXA interpreted median=50.069 min=48.946 max=52.533
+           EXA bytecode median=41.365 min=40.732 max=50.058
+         EXA native JIT median=45.865 min=44.785 max=48.851
+  EXA adaptive dispatch median=28.623 min=28.243 max=30.059
+        EXA specialized median=0.338 min=0.337 max=0.355
+       Native C++ logic median=0.191 min=0.184 max=0.215
+         Native C++ LUT median=0.446 min=0.417 max=0.493
+Native generated functions: 8; code bytes: 1736; native calls: 7999496; proven constant hits: 8000008
+
+Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms
+Same push/pop sequence and rolling checksum; term construction, adaptive compilation and periodic GC included.
+Checksum: 12992634988944284953
+   EXA interpreted + GC median=12.160 min=11.853 max=12.531
+    setup median=21.549 us; arena slots=2626; live=1700; slot storage=52520 bytes
+      EXA bytecode + GC median=9.464 min=8.884 max=9.590
+    setup median=22.174 us; arena slots=2626; live=1700; slot storage=52520 bytes
+     EXA bytecode no GC median=11.813 min=10.785 max=14.480
+    setup median=21.048 us; arena slots=250011; live=250011; slot storage=5000220 bytes
+        EXA native + GC median=8.392 min=7.970 max=9.689
+    setup median=25.143 us; arena slots=2128; live=1241; slot storage=42560 bytes; native functions=2; code bytes=588; native calls=99874; hot record hits=59482; grouped calls=0
+ EXA projected bytecode median=5.765 min=5.658 max=6.831
+    setup median=21.696 us; arena slots=578; live=356; slot storage=11560 bytes
+   EXA projected native median=3.613 min=3.505 max=4.557
+    setup median=19.946 us; arena slots=379; live=175; slot storage=7580 bytes; native functions=1; code bytes=548; native calls=99937; hot record hits=22618; grouped calls=99937
+       Native C++ stack median=0.414 min=0.400 max=0.434
+    setup median=0.045 us
+
+Chain benchmark: 20000 normalizations of a 32-rule terminating chain, hot cache
+           EXA bytecode median=20.237 min=20.138 max=22.206
+              EXA fused median=0.115 min=0.114 max=0.133
+Logical fused steps: 5120000
+
+Fresh v0.2 reference run on the same host (original v0.2 executable):
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms
+Input and root construction excluded; rule load/compile: 4.092 us; specialization setup: 1.454 us
 Checksum: 625990; node size: 24 bytes; arena nodes: 10
-        EXA interpreted median=46.706 min=45.842 max=49.263
-           EXA bytecode median=36.526 min=35.435 max=40.645
-        EXA specialized median=0.338 min=0.337 max=0.351
-       Native C++ logic median=0.191 min=0.185 max=0.237
-         Native C++ LUT median=0.443 min=0.417 max=0.506
+        EXA interpreted median=45.843 min=45.318 max=48.657
+           EXA bytecode median=35.564 min=35.018 max=47.384
+        EXA specialized median=0.353 min=0.337 max=0.402
+       Native C++ logic median=0.190 min=0.187 max=0.237
+         Native C++ LUT median=0.448 min=0.429 max=0.483
 
 Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms
 Same push/pop sequence and rolling checksum; term construction and periodic GC included.
 Checksum: 12992634988944284953
-   EXA interpreted + GC median=10.037 min=9.921 max=11.028
-    setup median=19.298 us; arena slots=2626; live=1700; slot storage=63024 bytes
-      EXA bytecode + GC median=7.011 min=6.879 max=7.326
-    setup median=25.377 us; arena slots=2626; live=1700; slot storage=63024 bytes
-     EXA bytecode no GC median=9.937 min=9.328 max=11.315
-    setup median=18.411 us; arena slots=250011; live=250011; slot storage=6000264 bytes
-       Native C++ stack median=0.395 min=0.389 max=0.519
-    setup median=0.046 us
+   EXA interpreted + GC median=9.968 min=9.843 max=10.060
+    setup median=15.342 us; arena slots=2626; live=1700; slot storage=63024 bytes
+      EXA bytecode + GC median=6.971 min=6.805 max=7.113
+    setup median=16.591 us; arena slots=2626; live=1700; slot storage=63024 bytes
+     EXA bytecode no GC median=9.274 min=9.164 max=12.747
+    setup median=16.688 us; arena slots=250011; live=250011; slot storage=6000264 bytes
+       Native C++ stack median=0.401 min=0.380 max=0.710
+    setup median=0.069 us
 
-Both CLI backends produced identical output:
-S(S(S(Zero)))
-World(Empty, Cons(Hello, Nil))
-Off
-S(Add(Zero, S(Zero)))
-committed
-Empty
-Cons(Hello, Nil)
-Packet(Keep)
-no match
-reclaimed 25 nodes; live 9
-S(S(S(Zero)))
-reclaimed 8 nodes; live 12
-S(S(S(Zero)))
-
-ASan/UBSan: correctness suite, 1,000-transition/transaction benchmarks, and compiled CLI sample passed (leak detection disabled in this sandbox). Windows/CMake build not run here.
+Validation: all three CLI backends agree on symbolic output (collection counts differ); portable native-disabled build passed; ASan/UBSan passed with leak detection disabled; Win64 register/stack ABI simulated with GCC ms_abi on Linux and all tests/checksums passed. Actual Windows OS API/MSVC build not run here.

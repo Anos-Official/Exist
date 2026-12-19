@@ -12,26 +12,38 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <memory>
+#include <exception>
+#include <cstring>
+#include <cstddef>
 using Id=uint32_t; using Sym=uint32_t;
 constexpr Id NONE=UINT32_MAX;
-struct Node { Sym tag; uint8_t arity; std::array<Id,4> args{}; };
+constexpr Sym TAG_FREE=(1u<<29)-1;
+struct Node { uint32_t tag:29; uint32_t arity:3; std::array<Id,4> args{}; };
+static_assert(sizeof(Node)==20,"compact node layout expected");
 struct Arena {
     std::vector<Node> nodes;
     std::vector<Id> free_ids;
+    // Hot unary/binary immutable records share an exact bounded cache.
+    // Only generated native rules use this path; normal constructors preserve
+    // separate handles for the diagnostic/reference backend.
+    std::array<Id,256> hot_records{};
+    size_t record_hits=0;
+    Arena(){hot_records.fill(NONE);}
     std::unordered_map<std::string,Sym> names;
     std::vector<std::string> labels;
     std::unordered_map<Sym,Id> atoms;
     Sym symbol(const std::string& name) {
         if(auto i=names.find(name);i!=names.end()) return i->second;
-        if(labels.size()>=NONE) throw std::runtime_error("symbol limit");
+        if(labels.size()>=TAG_FREE) throw std::runtime_error("symbol limit");
         Sym s=static_cast<Sym>(labels.size()); labels.push_back(name); names.emplace(name,s); return s;
     }
-    bool valid(Id id) const {return id<nodes.size() && nodes[id].tag!=NONE;}
-    Id make(Sym s,const Id* args,size_t count) {
-        if(count>4 || s>=labels.size()) throw std::runtime_error("invalid node");
-        for(size_t i=0;i<count;++i) if(!valid(args[i])) throw std::runtime_error("invalid child");
+    bool valid(Id id) const {return id<nodes.size() && nodes[id].tag!=TAG_FREE;}
+    // Internal validated constructor: bytecode/JIT can supply known valid symbol,
+    // arity and child IDs, avoiding repeated checks for every construction.
+    Id make_known(Sym s,const Id* args,size_t count) {
         if(!count) if(auto i=atoms.find(s);i!=atoms.end()) return i->second;
-        Node n{s,static_cast<uint8_t>(count),{}};
+        Node n{s,static_cast<uint32_t>(count),{}};
         for(size_t i=0;i<count;++i)n.args[i]=args[i];
         Id id;
         if(!free_ids.empty()){id=free_ids.back();free_ids.pop_back();nodes[id]=n;}
@@ -39,17 +51,32 @@ struct Arena {
         if(!count)atoms.emplace(s,id);
         return id;
     }
+    Id make_hot(Sym s,const Id* args,size_t count){
+        if(count<1||count>2)return make_known(s,args,count);
+        size_t hash=(uint64_t(s)*0x9E3779B1u+uint64_t(args[0])*0x85EBCA77u+(count==2?uint64_t(args[1])*0xC2B2AE3Du:0))%hot_records.size();
+        Id id=hot_records[hash];
+        if(id!=NONE&&valid(id)){
+            const auto& n=nodes[id];if(n.tag==s&&n.arity==count&&n.args[0]==args[0]&&(count==1||n.args[1]==args[1])){++record_hits;return id;}
+        }
+        id=make_known(s,args,count);hot_records[hash]=id;return id;
+    }
+    Id make(Sym s,const Id* args,size_t count) {
+        if(count>4 || s>=labels.size()) throw std::runtime_error("invalid node");
+        for(size_t i=0;i<count;++i)if(!valid(args[i]))throw std::runtime_error("invalid child");
+        return make_known(s,args,count);
+    }
     Id make(Sym s,const std::vector<Id>& args={}){return make(s,args.data(),args.size());}
     size_t live()const{return nodes.size()-free_ids.size();}
     // Explicit safe-point collection. All externally retained roots must be supplied.
     size_t collect(const std::vector<Id>& roots){
+        hot_records.fill(NONE);
         std::vector<uint8_t> marked(nodes.size());std::vector<Id> work;
         auto mark=[&](Id id){if(!valid(id))throw std::runtime_error("invalid GC root");if(!marked[id]){marked[id]=1;work.push_back(id);}};
         for(auto r:roots)mark(r);
         for(auto& pair:atoms)mark(pair.second);
         while(!work.empty()){Id id=work.back();work.pop_back();const auto& n=nodes[id];for(size_t i=0;i<n.arity;++i)mark(n.args[i]);}
         size_t reclaimed=0;
-        for(size_t i=0;i<nodes.size();++i)if(!marked[i]&&nodes[i].tag!=NONE){nodes[i].tag=NONE;free_ids.push_back(static_cast<Id>(i));++reclaimed;}
+        for(size_t i=0;i<nodes.size();++i)if(!marked[i]&&nodes[i].tag!=TAG_FREE){nodes[i].tag=TAG_FREE;free_ids.push_back(static_cast<Id>(i));++reclaimed;}
         return reclaimed;
     }
     Id atom(const std::string& s) {return make(symbol(s));}
@@ -101,37 +128,80 @@ struct CompiledRule {
         };
         match(match,rule.before,0);c.result=build(build,rule.after);return c;
     }
-    std::optional<Id> execute(Arena& a,Id root,std::array<Id,MAX_REGS>& regs)const{
-        regs[0]=root;
-        for(const auto& t:tests){
-            if(t.op==MatchOp::Equal){if(!a.equal(regs[t.src],regs[t.other]))return {};continue;}
+    bool match_from(Arena& a,std::array<Id,MAX_REGS>& regs,size_t start)const{
+        for(size_t i=start;i<tests.size();++i){const auto& t=tests[i];
+            if(t.op==MatchOp::Equal){if(!a.equal(regs[t.src],regs[t.other]))return false;continue;}
             const Node& n=a.nodes[regs[t.src]];
-            if(n.tag!=t.tag||n.arity!=t.arity)return {};
-            for(size_t i=0;i<t.arity;++i)regs[t.other+i]=n.args[i];
-        }
-        for(const auto& b:builds){
-            if(b.constant!=NONE){regs[b.dest]=b.constant;continue;}
-            std::array<Id,4> args;for(size_t i=0;i<b.arity;++i)args[i]=regs[b.args[i]];
-            regs[b.dest]=a.make(b.tag,args.data(),b.arity);
-        }
-        return regs[result];
+            if(n.tag!=t.tag||n.arity!=t.arity)return false;
+            for(size_t j=0;j<t.arity;++j)regs[t.other+j]=n.args[j];
+        }return true;
     }
+    void build_until(Arena& a,std::array<Id,MAX_REGS>& regs,size_t end)const{
+        for(size_t i=0;i<end;++i){const auto& b=builds[i];
+            if(b.constant!=NONE){regs[b.dest]=b.constant;continue;}
+            std::array<Id,4> args;for(size_t j=0;j<b.arity;++j)args[j]=regs[b.args[j]];
+            regs[b.dest]=a.make_known(b.tag,args.data(),b.arity);
+        }
+    }
+    std::optional<Id> execute(Arena& a,Id root,std::array<Id,MAX_REGS>& regs)const{
+        regs[0]=root;if(!match_from(a,regs,0))return {};
+        build_until(a,regs,builds.size());return regs[result];
+    }
+    bool projectable(Sym tag,size_t arity)const{
+        return !tests.empty()&&tests.front().op==MatchOp::Test&&tests.front().src==0&&
+            !builds.empty()&&builds.back().dest==result&&builds.back().tag==tag&&builds.back().arity==arity&&arity>0;
+    }
+    bool project(Arena& a,const Node& root,std::array<Id,MAX_REGS>& regs,std::array<Id,4>& out)const{
+        const auto& first=tests.front();
+        for(size_t i=0;i<root.arity;++i)regs[first.other+i]=root.args[i];
+        if(!match_from(a,regs,1))return false;
+        build_until(a,regs,builds.size()-1);const auto& b=builds.back();
+        for(size_t i=0;i<b.arity;++i)out[i]=regs[b.args[i]];
+        return true;
+    }
+
 };
-enum class Backend {Compiled,Interpreted};
+#include "native.hpp"
+enum class Backend {Native,Compiled,Interpreted};
 struct Engine {
     Arena& a; Backend backend;
+    struct HotRule {unsigned calls=0;std::unique_ptr<NativeProgram> program;};
+    std::vector<HotRule> material_hot,project_hot;
+    size_t native_count=0,native_bytes=0,native_calls=0,fused_steps=0,group_calls=0;
+    struct HotGroup {uint32_t input=NONE,output=NONE;unsigned calls=0;std::unique_ptr<NativeProgram> program;};
+    std::array<HotGroup,8> groups{};
+    bool native_enabled=NativeProgram::supported();
+    static constexpr unsigned HOT_THRESHOLD=64;
+    static constexpr size_t MAX_NATIVE=64;
+    struct AtomPlan {Id end;size_t steps;};
+    std::unordered_map<Id,AtomPlan> atom_plans;
     std::vector<Rule> rules;
     std::vector<CompiledRule> code;
     std::unordered_map<uint64_t,std::vector<size_t>> index;
+    // Dense hot-symbol index; bounded, with sparse fallback for large IDs.
+    std::vector<const std::vector<size_t>*> fast_index;
+    size_t direct_hits=0;
     std::vector<size_t> wildcards;
     std::array<Id,MAX_REGS> scratch{};
+    NativeContext native_context{&a,nullptr,scratch.data(),{},{},{},{}};
+    Id call_native(NativeProgram& fn){
+        native_context.nodes=a.nodes.data();
+        Id result=fn.call(&native_context);
+        if(native_context.error){auto error=std::move(native_context.error);native_context.error=nullptr;std::rethrow_exception(error);}
+        return result;
+    }
     // Bounded shape cache: only skips rules whose immediate literal child
     // patterns cannot match. Deep tests and repeated variables still execute.
-    struct CacheEntry {bool valid=false;std::array<uint64_t,5> shape{};std::vector<size_t> candidates;};
+    struct CacheEntry {bool valid=false;std::array<uint32_t,5> shape{};std::vector<size_t> candidates;Id direct=NONE;};
     std::array<CacheEntry,64> cache{};
     using Bindings=std::array<Id,16>;
-    explicit Engine(Arena& arena,Backend b=Backend::Compiled):a(arena),backend(b){}
-    static uint64_t key(Sym tag,size_t arity){return uint64_t(tag)*5+arity;}
+    explicit Engine(Arena& arena,Backend b=Backend::Native):a(arena),backend(b){}
+    Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
+    static uint32_t key(Sym tag,size_t arity){return tag*5u+static_cast<uint32_t>(arity);}
+    const std::vector<size_t>* lookup(Sym tag,size_t arity)const{
+        auto k=key(tag,arity);if(k<fast_index.size())return fast_index[k];
+        auto hit=index.find(k);return hit==index.end()?nullptr:&hit->second;
+    }
     void add(Expr before,Expr after){
         unsigned bound=0; auto inspect=[&](auto&& self,const Expr& e,bool lhs,unsigned depth)->void {
             if(depth>64)throw std::runtime_error("rule depth budget exhausted");
@@ -142,9 +212,13 @@ struct Engine {
         auto compiled=CompiledRule::compile(a,rule);
         size_t id=rules.size();
         if(rule.before.var>=0)wildcards.push_back(id);
-        else index[key(rule.before.tag,rule.before.args.size())].push_back(id);
-        rules.push_back(std::move(rule));code.push_back(std::move(compiled));
+        else {
+            auto k=key(rule.before.tag,rule.before.args.size());auto& bucket=index[k];bucket.push_back(id);
+            if(k<20480){if(fast_index.size()<=k)fast_index.resize(k+1,nullptr);fast_index[k]=&bucket;}
+        }
+        rules.push_back(std::move(rule));code.push_back(std::move(compiled));material_hot.emplace_back();project_hot.emplace_back();atom_plans.clear();
         for(auto& entry:cache)entry.valid=false;
+        for(auto& group:groups)group=HotGroup{};
     }
     bool match(const Expr& e,Id id,Bindings& b)const {
         if(e.var>=0){Id& slot=b[e.var];if(slot==NONE){slot=id;return true;}return a.equal(slot,id);}
@@ -160,41 +234,137 @@ struct Engine {
         if(!a.valid(root))throw std::runtime_error("invalid root");
         for(const Rule& rule:rules){Bindings b;b.fill(NONE);if(match(rule.before,root,b))return build(rule.after,b);}return {};
     }
-    std::optional<Id> rewrite_compiled(Id root){
-        if(!a.valid(root))throw std::runtime_error("invalid root");
-        const Node& n=a.nodes[root];auto hit=index.find(key(n.tag,n.arity));
-        // Merge root-specific rules and variable-root rules by original insertion order.
-        if(wildcards.empty()){
-            if(hit==index.end())return {};
-            const auto& candidates=hit->second;
-            if(candidates.size()<3||candidates.size()>64){
-                for(auto i:candidates)if(auto r=code[i].execute(a,root,scratch))return r;
-                return {};
+    NativeProgram* hot_program(size_t rule,bool projected){
+        if(!native_enabled)return nullptr;
+        auto& hot=projected?project_hot[rule]:material_hot[rule];
+        if(hot.program)return hot.program.get();
+        if(hot.calls<HOT_THRESHOLD&&++hot.calls==HOT_THRESHOLD&&native_count<MAX_NATIVE){
+            hot.program=NativeProgram::compile(code[rule],projected);
+            if(hot.program){++native_count;native_bytes+=hot.program->size;}else native_enabled=false;
+        }
+        return hot.program.get();
+    }
+    std::optional<Id> execute_rule(size_t i,Id root,bool native){
+        if(native)if(auto fn=hot_program(i,false)){
+            ++native_calls;scratch[0]=root;Id out=call_native(*fn);
+            if(out==NONE)return {};
+            return out;
+        }
+        return code[i].execute(a,root,scratch);
+    }
+    const std::vector<size_t>& candidates_for(const Node& n,Id* direct=nullptr){
+        static const std::vector<size_t> empty;
+        auto hit=lookup(n.tag,n.arity);
+        if(!hit)return empty;
+        const auto& candidates=*hit;
+        if(candidates.size()<3||candidates.size()>64)return candidates;
+        std::array<uint32_t,5> shape{};shape[0]=key(n.tag,n.arity);
+        uint64_t hash=shape[0]+1;
+        for(size_t i=0;i<n.arity;++i){const auto& child=a.nodes[n.args[i]];shape[i+1]=key(child.tag,child.arity);hash=hash*31+shape[i+1];}
+        auto& entry=cache[hash%cache.size()];
+        if(!entry.valid||entry.shape!=shape){
+            entry.valid=false;entry.shape=shape;entry.candidates.clear();entry.direct=NONE;
+            for(auto id:candidates){
+                const auto& args=rules[id].before.args;bool possible=true;
+                for(size_t i=0;i<args.size();++i)if(args[i].var<0&&key(args[i].tag,args[i].args.size())!=shape[i+1]){possible=false;break;}
+                if(possible)entry.candidates.push_back(id);
             }
-            std::array<uint64_t,5> shape{};shape[0]=key(n.tag,n.arity);
-            uint64_t hash=shape[0]+1;
-            for(size_t i=0;i<n.arity;++i){const auto& child=a.nodes[n.args[i]];shape[i+1]=key(child.tag,child.arity);hash=hash*31+shape[i+1];}
-            auto& entry=cache[hash%cache.size()];
-            if(!entry.valid||entry.shape!=shape){
-                entry.valid=false;entry.shape=shape;entry.candidates.clear();
-                for(auto id:candidates){
-                    const auto& args=rules[id].before.args;bool possible=true;
-                    for(size_t i=0;i<args.size();++i)if(args[i].var<0&&key(args[i].tag,args[i].args.size())!=shape[i+1]){possible=false;break;}
-                    if(possible)entry.candidates.push_back(id);
+            // Shape alone proves the first candidate if every non-root test
+            // checks an immediate child and no equality checks are needed.
+            if(!entry.candidates.empty()){
+                const auto& c=code[entry.candidates.front()];bool complete=!c.tests.empty();
+                if(complete){const auto& root=c.tests.front();
+                    for(size_t i=1;i<c.tests.size();++i){const auto& t=c.tests[i];if(t.op!=MatchOp::Test||t.src<root.other||t.src>=root.other+root.arity){complete=false;break;}}
                 }
-                entry.valid=true;
+                if(complete&&c.builds.size()==1&&c.builds[0].constant!=NONE&&c.result==c.builds[0].dest)entry.direct=c.builds[0].constant;
             }
-            for(auto i:entry.candidates)if(auto r=code[i].execute(a,root,scratch))return r;
+            entry.valid=true;
+        }
+        if(direct)*direct=entry.direct;
+        return entry.candidates;
+    }
+    std::optional<Id> rewrite_compiled(Id root,bool native=false,bool adaptive=false){
+        if(!a.valid(root))throw std::runtime_error("invalid root");
+        const Node& n=a.nodes[root];
+        if(wildcards.empty()){
+            Id direct=NONE;const auto& candidates=candidates_for(n,adaptive?&direct:nullptr);
+            if(direct!=NONE){++direct_hits;return direct;}
+            for(auto i:candidates)if(auto r=execute_rule(i,root,native))return r;
             return {};
         }
-        const std::vector<size_t> empty;const auto& candidates=hit==index.end()?empty:hit->second;
+        auto hit=lookup(n.tag,n.arity);const std::vector<size_t> empty;
+        const auto& candidates=hit?*hit:empty;
         size_t i=0,j=0;
         while(i<candidates.size()||j<wildcards.size()){
             size_t id=(j==wildcards.size()||(i<candidates.size()&&candidates[i]<wildcards[j]))?candidates[i++]:wildcards[j++];
-            if(auto r=code[id].execute(a,root,scratch))return r;
+            if(auto r=execute_rule(id,root,native))return r;
         }return {};
     }
-    std::optional<Id> rewrite(Id root){return backend==Backend::Compiled?rewrite_compiled(root):rewrite_interpreted(root);}
+    std::optional<Id> rewrite_native(Id root){return rewrite_compiled(root,true);}
+    std::optional<Id> rewrite(Id root){
+        if(backend==Backend::Interpreted)return rewrite_interpreted(root);
+        return rewrite_compiled(root,backend==Backend::Native,backend==Backend::Native);
+    }
+    NativeProgram* group_program(Sym tag,size_t count,Sym out_tag,size_t out_count){
+        if(!native_enabled)return nullptr;
+        uint32_t in=key(tag,count),out=key(out_tag,out_count);
+        auto& group=groups[(uint64_t(in)*31+out)%groups.size()];
+        if(group.input!=in||group.output!=out){group=HotGroup{};group.input=in;group.output=out;}
+        if(group.program)return group.program.get();
+        if(group.calls<HOT_THRESHOLD&&++group.calls==HOT_THRESHOLD&&native_count<MAX_NATIVE){
+            auto bucket=lookup(tag,count);if(!bucket||bucket->size()<2||bucket->size()>16)return nullptr;
+            std::vector<const CompiledRule*> parts;
+            for(auto i:*bucket){const auto& c=code[i];if(!c.projectable(out_tag,out_count))return nullptr;parts.push_back(&c);}
+            group.program=NativeProgram::compile_many(parts,true,true);
+            if(group.program){++native_count;native_bytes+=group.program->size;}else native_enabled=false;
+        }
+        return group.program.get();
+    }
+    // A consumer specifies the expected output record. If statically safe,
+    // fuse the caller's input/output wrappers with the transformation.
+    std::optional<std::array<Id,4>> project(Sym tag,const Id* args,size_t count,Sym out_tag,size_t out_count){
+        if(!count||count>4||!out_count||out_count>4||tag>=a.labels.size()||out_tag>=a.labels.size())throw std::runtime_error("invalid projection shape");
+        Node root{tag,static_cast<uint32_t>(count),{}};
+        for(size_t i=0;i<count;++i){if(!a.valid(args[i]))throw std::runtime_error("invalid projection argument");root.args[i]=args[i];}
+        auto fallback=[&]()->std::optional<std::array<Id,4>>{
+            auto result=rewrite(a.make_known(tag,args,count));if(!result)return {};
+            Node n=a.nodes[*result];if(n.tag!=out_tag||n.arity!=out_count)throw std::runtime_error("projection result shape mismatch");return n.args;
+        };
+        if(backend==Backend::Interpreted||!wildcards.empty())return fallback();
+        if(backend==Backend::Native)if(auto fn=group_program(tag,count,out_tag,out_count)){
+            for(size_t j=0;j<count;++j)native_context.input[j]=args[j];
+            ++native_calls;++group_calls;Id status=call_native(*fn);if(status==NONE)return {};
+            std::array<Id,4> out{};for(size_t j=0;j<out_count;++j)out[j]=native_context.output[j];return out;
+        }
+        for(auto i:candidates_for(root)){
+            const auto& c=code[i];if(!c.projectable(out_tag,out_count))return fallback();
+            std::array<Id,4> out{};
+            if(backend==Backend::Native)if(auto fn=hot_program(i,true)){
+                const auto& first=c.tests.front();for(size_t j=0;j<count;++j)scratch[first.other+j]=root.args[j];
+                ++native_calls;Id status=call_native(*fn);
+                if(status!=NONE){for(size_t j=0;j<out_count;++j)out[j]=native_context.output[j];return out;}continue;
+            }
+            if(c.project(a,root,scratch,out))return out;
+        }
+        return {};
+    }
+    // Guaranteed-terminating atom-to-atom chains may be fused in normalize,
+    // never in step. A plan counts every original logical rewrite.
+    std::optional<AtomPlan> atom_plan(Id root){
+        if(!wildcards.empty()||a.nodes[root].arity!=0)return {};
+        if(auto it=atom_plans.find(root);it!=atom_plans.end())return it->second;
+        Id current=root;std::vector<Id> seen;
+        for(size_t i=0;i<1000;++i){
+            auto hit=lookup(a.nodes[current].tag,0);
+            if(!hit||hit->empty()){
+                AtomPlan plan{current,seen.size()};atom_plans.emplace(root,plan);return plan;
+            }
+            const auto& c=code[hit->front()];
+            if(c.builds.size()!=1||c.builds[0].constant==NONE||c.result!=c.builds[0].dest)return {};
+            if(std::find(seen.begin(),seen.end(),current)!=seen.end())return {};
+            seen.push_back(current);current=c.builds[0].constant;
+        }return {};
+    }
     std::optional<Id> step(Id root,unsigned depth=0){
         if(depth>512)throw std::runtime_error("traversal depth budget exhausted");
         if(auto next=rewrite(root))return next;
@@ -203,7 +373,16 @@ struct Engine {
             n.args[i]=*next;return a.make(n.tag,n.args.data(),n.arity);
         }return {};
     }
-    Id normalize(Id root,size_t limit=1000){for(size_t i=0;i<limit;++i){auto next=step(root);if(!next)return root;root=*next;}throw std::runtime_error("rewrite budget exhausted");}
+    Id normalize(Id root,size_t limit=1000){
+        if(!a.valid(root))throw std::runtime_error("invalid root");
+        for(size_t i=0;i<limit;++i){
+            if(backend==Backend::Native)if(auto plan=atom_plan(root)){
+                if(plan->steps>=limit-i)throw std::runtime_error("rewrite budget exhausted");
+                fused_steps+=plan->steps;return plan->end;
+            }
+            auto next=step(root);if(!next)return root;root=*next;
+        }throw std::runtime_error("rewrite budget exhausted");
+    }
 };
 // Stable named slots expose focused operations without scanning other systems.
 struct Slots {
@@ -215,11 +394,10 @@ struct Slots {
     bool exchange(const std::string& first,const std::string& second){
         if(first==second)throw std::runtime_error("exchange requires distinct slots");
         Id x=get(first),y=get(second);
-        Id root=e.a.term("World",{x,y});auto next=e.rewrite(root);if(!next)return false;
-        Node n=e.a.nodes[*next];
-        if(n.tag!=e.a.symbol("World")||n.arity!=2)throw std::runtime_error("exchange must return World with two children");
+        Sym world=e.a.symbol("World");Id args[]={x,y};
+        auto next=e.project(world,args,2,world,2);if(!next)return false;
         // Validate before publishing either value. Single-controller commit.
-        values.at(first)=n.args[0];values.at(second)=n.args[1];return true;
+        values.at(first)=(*next)[0];values.at(second)=(*next)[1];return true;
     }
     size_t collect(){std::vector<Id> roots;for(const auto& entry:values)roots.push_back(entry.second);return e.a.collect(roots);}
 };
@@ -297,10 +475,12 @@ void differential_tests(){
         case 3:root=a.term("Wrap",{l});break;
         default:root=a.term("Unmatched",{l,r});break;
         }
-        auto x=e.rewrite_interpreted(root),y=e.rewrite_compiled(root);
-        if(x.has_value()!=y.has_value()||(x&&!a.equal(*x,*y)))throw std::runtime_error("differential mismatch");
+        auto x=e.rewrite_interpreted(root),y=e.rewrite_compiled(root),z=e.rewrite_native(root);
+        if(x.has_value()!=y.has_value()||x.has_value()!=z.has_value()||(x&&(!a.equal(*x,*y)||!a.equal(*x,*z))))throw std::runtime_error("differential mismatch");
     }
-    check(true,"2,000 compiled/interpreted differential cases");
+    check(true,"2,000 native/bytecode/interpreted differential cases");
+    if(e.native_enabled)check(e.native_count>0&&e.native_calls>0,"hot rules executed generated x64 machine code");
+    else std::cout<<"SKIP: native x64 unavailable; bytecode fallback tested\n";
     // Distinct allocations that have the same structure must still compare equal.
     auto left=a.term("Box",{zero}),right=a.term("Box",{zero});
     auto same=e.rewrite_compiled(a.term("Pair",{left,right}));
@@ -315,6 +495,11 @@ void differential_tests(){
     check(a.show(*cached.rewrite_compiled(pick0))=="IsZero"&&a.show(*cached.rewrite_compiled(pick1))=="IsOne"&&!cached.rewrite_compiled(picknil),"shape cache retains deep pattern checks");
     cached.add(p(a,"Pick",{p(a,"Box",{v(0)})}),v(0));
     check(cached.rewrite_compiled(picknil)==nil,"shape cache invalidated when rules are added");
+    Engine direct(a);direct.add(p(a,"Shape",{p(a,"0")}),p(a,"A"));direct.add(p(a,"Shape",{p(a,"1")}),p(a,"B"));direct.add(p(a,"Shape",{v(0)}),p(a,"C"));
+    Id shaped=a.term("Shape",{one});
+    check(direct.rewrite(shaped)==a.atom("B")&&direct.direct_hits==1,"adaptive shape dispatch proves constant result without running rule");
+    direct.add(v(0),p(a,"Fallback"));
+    check(direct.rewrite(shaped)==a.atom("B"),"adaptive dispatch preserves priority after wildcard registration");
     // Verify recursive normalization and rule mutation after execution.
     Engine nested(a);nested.add(p(a,"Go"),p(a,"Done"));
     Id wrapped=a.term("Outer",{a.atom("Go")});Id compiled=nested.normalize(wrapped);
@@ -338,6 +523,54 @@ void differential_tests(){
     Arena gc;auto atom=gc.atom("A"),child=gc.term("Child",{atom}),parent=gc.term("Parent",{child,child});gc.collect({parent});
     check(gc.show(parent)=="Parent(Child(A), Child(A))"&&gc.live()==3,"collector marks shared descendants once");
 }
+void performance_tests(){
+    Arena a;Engine e(a);
+    e.add(p(a,"Send",{p(a,"Packet",{v(0)}),v(1)}),p(a,"Result",{p(a,"Empty"),p(a,"Cons",{v(0),v(1)})}));
+    e.add(p(a,"Send",{v(0),v(1)}),p(a,"Result",{v(0),v(1)}));
+    Id msg=a.atom("Hello"),packet=a.term("Packet",{msg}),nil=a.atom("Nil"),empty=a.atom("Empty");
+    Sym send=a.symbol("Send"),out=a.symbol("Result");
+    Id args[]={packet,nil};
+    // Compare projected results to materialized semantics; native functions
+    // must continue to work after arena reallocation and collection.
+    for(int i=0;i<200;++i){
+        auto expected=e.rewrite_interpreted(a.make(send,args,2));auto projected=e.project(send,args,2,out,2);
+        if(!expected||!projected||!a.equal(a.nodes[*expected].args[0],(*projected)[0])||!a.equal(a.nodes[*expected].args[1],(*projected)[1]))throw std::runtime_error("project differential mismatch");
+        if(i%16==0)a.collect({packet,nil});
+    }
+    if(e.native_enabled)check(e.group_calls>0&&e.native_calls>0,"native projected rewrite survives GC and arena changes");
+    else check(true,"projected bytecode fallback survives GC");
+    Id wrong[]={empty,nil};auto unchanged=e.project(send,wrong,2,out,2);
+    check(unchanged&&(*unchanged)[0]==empty&&(*unchanged)[1]==nil,"projected no-match preserves rule order");
+    size_t before=a.nodes.size();for(int i=0;i<50;++i){auto r=e.project(send,wrong,2,out,2);if(!r)throw std::runtime_error("projection missing");}
+    check(a.nodes.size()==before,"projection avoids input and output wrapper allocation");
+    if(e.native_enabled)check(e.group_calls>0,"native rule-group dispatch preserves source ordering");
+    Engine added(a);added.add(p(a,"P",{p(a,"0")}),p(a,"R",{p(a,"0")}));added.add(p(a,"P",{p(a,"1")}),p(a,"R",{p(a,"1")}));
+    Id x=a.atom("X");Id xx[]={x};Sym pp=a.symbol("P"),rrr=a.symbol("R");
+    for(int i=0;i<100;++i)if(added.project(pp,xx,1,rrr,1))throw std::runtime_error("unexpected match");
+    added.add(p(a,"P",{v(0)}),p(a,"R",{v(0)}));
+    auto new_match=added.project(pp,xx,1,rrr,1);
+    check(new_match&&(*new_match)[0]==x,"native group invalidates when rules are added");
+    Engine fallback(a);fallback.add(v(0),v(0));auto result=fallback.project(send,args,2,send,2);
+    check(result&&(*result)[0]==packet&&(*result)[1]==nil,"projection materializes root for wildcard fallback");
+    Engine invalid(a);invalid.add(p(a,"Send",{v(0),v(1)}),p(a,"Invalid"));bool rejected=false;
+    try{invalid.project(send,args,2,out,2);}catch(const std::runtime_error&){rejected=true;}check(rejected,"projection rejects incompatible result shape");
+    // Wildcard native lowering, including no Test op and a captured root.
+    Engine wild(a);wild.add(v(0),v(0));for(int i=0;i<200;++i)if(wild.rewrite_native(packet)!=packet)throw std::runtime_error("wildcard JIT mismatch");
+    check(!wild.native_enabled||wild.native_count==1,"native wildcard rule preserves root capture");
+    Arena records;Id token=records.atom("Token");Sym cell=records.symbol("Cell");
+    Id rr[]={token};Id cell1=records.make_hot(cell,rr,1),cell2=records.make_hot(cell,rr,1);
+    check(cell1==cell2&&records.record_hits==1,"hot immutable records reuse identical allocations");
+    records.collect({});Id other=records.term("Other",{token});Id cell3=records.make_hot(cell,rr,1);
+    check(other!=cell3&&records.show(cell3)=="Cell(Token)","hot record cache invalidates on reclamation");
+    Engine chain(a);chain.add(p(a,"A"),p(a,"B"));chain.add(p(a,"B"),p(a,"C"));Id start=a.atom("A"),end=a.atom("C");
+    check(chain.normalize(start)==end&&chain.fused_steps==2&&chain.step(start)==a.atom("B"),"fusion preserves observable single-step transitions");
+    bool budget=false;try{chain.normalize(start,2);}catch(const std::runtime_error&){budget=true;}
+    check(budget,"fused chain retains logical step budget");
+    chain.add(p(a,"C"),p(a,"D"));check(chain.normalize(start)==a.atom("D"),"fused plans invalidated by new rules");
+    // A nonterminating atom cycle must not be treated as a terminal result.
+    chain.add(p(a,"D"),p(a,"A"));budget=false;try{chain.normalize(start,10);}catch(const std::runtime_error&){budget=true;}
+    check(budget,"fusion rejects cyclic chains");
+}
 void report_samples(const char* label,std::vector<double> values){
     std::sort(values.begin(),values.end());std::cout<<std::setw(23)<<label<<" median="<<values[values.size()/2]<<" min="<<values.front()<<" max="<<values.back()<<'\n';
 }
@@ -353,20 +586,23 @@ void benchmark(size_t count){
     for(auto& key:data){key=random_step(rng)&7;expected+=reference(key);}
     auto generic=[&](){uint64_t s=0;for(auto key:data){auto r=e.rewrite_interpreted(roots[key]);if(!r)throw std::runtime_error("no rule");s+=(*r==one);}return s;};
     auto bytecode=[&](){uint64_t s=0;for(auto key:data){auto r=e.rewrite_compiled(roots[key]);if(!r)throw std::runtime_error("no rule");s+=(*r==one);}return s;};
+    auto jit=[&](){uint64_t s=0;for(auto key:data){auto r=e.rewrite_native(roots[key]);if(!r)throw std::runtime_error("no native rule");s+=(*r==one);}return s;};
+    auto adaptive=[&](){uint64_t s=0;for(auto key:data){auto r=e.rewrite(roots[key]);if(!r)throw std::runtime_error("no adaptive rule");s+=(*r==one);}return s;};
     auto compiled=[&](){uint64_t s=0;for(auto key:data)s+=kernel.eval(key);return s;};
     auto native=[&](){uint64_t s=0;for(auto key:data)s+=reference(key);return s;};
     auto native_lut=[&](){uint64_t s=0;for(auto key:data)s+=(110u>>key)&1u;return s;};
-    auto run=[&](int n){switch(n){case 0:return time_ms(generic,expected);case 1:return time_ms(bytecode,expected);case 2:return time_ms(compiled,expected);case 3:return time_ms(native,expected);default:return time_ms(native_lut,expected);}};
-    std::array<std::vector<double>,5> samples;
-    for(int i=0;i<5;++i)run(i);
-    for(int i=0;i<7;++i)for(int j=0;j<5;++j){int k=i%2?4-j:j;samples[k].push_back(run(k));}
+    auto run=[&](int n){switch(n){case 0:return time_ms(generic,expected);case 1:return time_ms(bytecode,expected);case 2:return time_ms(jit,expected);case 3:return time_ms(adaptive,expected);case 4:return time_ms(compiled,expected);case 5:return time_ms(native,expected);default:return time_ms(native_lut,expected);}};
+    std::array<std::vector<double>,7> samples;
+    for(int i=0;i<7;++i)run(i);
+    for(int i=0;i<7;++i)for(int j=0;j<7;++j){int k=i%2?6-j:j;samples[k].push_back(run(k));}
     std::cout<<"\nBenchmark: "<<count<<" independent Rule 110 cell transitions, 7 runs, ms\n"<<"Input and root construction excluded; rule load/compile: "<<load_us<<" us; specialization setup: "<<compile_us<<" us\n"<<"Checksum: "<<expected<<"; node size: "<<sizeof(Node)<<" bytes; arena nodes: "<<a.nodes.size()<<'\n';
-    const char* labels[]={"EXA interpreted","EXA bytecode","EXA specialized","Native C++ logic","Native C++ LUT"};
-    std::cout<<std::fixed<<std::setprecision(3);for(int i=0;i<5;++i)report_samples(labels[i],samples[i]);
+    const char* labels[]={"EXA interpreted","EXA bytecode","EXA native JIT","EXA adaptive dispatch","EXA specialized","Native C++ logic","Native C++ LUT"};
+    std::cout<<std::fixed<<std::setprecision(3);for(int i=0;i<7;++i)report_samples(labels[i],samples[i]);
+    std::cout<<"Native generated functions: "<<e.native_count<<"; code bytes: "<<e.native_bytes<<"; native calls: "<<e.native_calls<<"; proven constant hits: "<<e.direct_hits<<'\n';
 }
-struct StackResult {uint64_t checksum;size_t slots,live;double setup_us,ms;};
+struct StackResult {uint64_t checksum;size_t slots,live;double setup_us,ms;size_t native_count=0,native_bytes=0,native_calls=0,record_hits=0,group_calls=0;};
 uint64_t hash_value(uint64_t hash,unsigned value){return hash*1099511628211ull+value;}
-StackResult stack_exa(const std::vector<uint8_t>& ops,Backend backend,bool gc){
+StackResult stack_exa(const std::vector<uint8_t>& ops,Backend backend,bool gc,bool projected=false){
     auto setup=std::chrono::steady_clock::now();Arena a;Engine e(a,backend);
     // Unrelated systems exist in the same controller; relevant rules are last.
     for(int i=0;i<32;++i)e.add(p(a,"Other"+std::to_string(i),{v(0)}),v(0));
@@ -374,15 +610,17 @@ StackResult stack_exa(const std::vector<uint8_t>& ops,Backend backend,bool gc){
     e.add(p(a,"Tick",{p(a,"Cons",{v(0),v(1)}),p(a,"Pop")}),p(a,"Result",{v(1),v(0)}));
     e.add(p(a,"Tick",{p(a,"Nil"),p(a,"Pop")}),p(a,"Result",{p(a,"Nil"),p(a,"None")}));
     Id zero=a.atom("0"),one=a.atom("1"),none=a.atom("None"),nil=a.atom("Nil"),state=nil;
-    std::array<Id,3> commands{a.term("Push",{zero}),a.term("Push",{one}),a.atom("Pop")};Sym tick=a.symbol("Tick");
+    std::array<Id,3> commands{a.term("Push",{zero}),a.term("Push",{one}),a.atom("Pop")};Sym tick=a.symbol("Tick"),result_tag=a.symbol("Result");
     auto start=std::chrono::steady_clock::now();uint64_t hash=0;
     for(size_t i=0;i<ops.size();++i){
-        Id args[]={state,commands[ops[i]]};auto result=e.rewrite(a.make(tick,args,2));if(!result)throw std::runtime_error("stack rule missing");
-        Node out=a.nodes[*result];state=out.args[0];Id value=out.args[1];hash=hash_value(hash,value==none?0:value==zero?1:2);
+        Id args[]={state,commands[ops[i]]};Id value;
+        if(projected){auto output=e.project(tick,args,2,result_tag,2);if(!output)throw std::runtime_error("stack projected rule missing");state=(*output)[0];value=(*output)[1];}
+        else {auto result=e.rewrite(a.make(tick,args,2));if(!result)throw std::runtime_error("stack rule missing");Node out=a.nodes[*result];state=out.args[0];value=out.args[1];}
+        hash=hash_value(hash,value==none?0:value==zero?1:2);
         if(gc&&(i+1)%1024==0)a.collect({state,commands[0],commands[1],commands[2]});
     }
     while(state!=nil){Node n=a.nodes[state];hash=hash_value(hash,n.args[0]==zero?1:2);state=n.args[1];}hash=hash_value(hash,3);
-    auto end=std::chrono::steady_clock::now();return {hash,a.nodes.size(),a.live(),std::chrono::duration<double,std::micro>(start-setup).count(),std::chrono::duration<double,std::milli>(end-start).count()};
+    auto end=std::chrono::steady_clock::now();return {hash,a.nodes.size(),a.live(),std::chrono::duration<double,std::micro>(start-setup).count(),std::chrono::duration<double,std::milli>(end-start).count(),e.native_count,e.native_bytes,e.native_calls,a.record_hits,e.group_calls};
 }
 StackResult stack_native(const std::vector<uint8_t>& ops){
     auto setup=std::chrono::steady_clock::now();std::vector<uint8_t> stack;stack.reserve(64);auto start=std::chrono::steady_clock::now();uint64_t hash=0;
@@ -394,15 +632,24 @@ void stack_benchmark(size_t count){
     std::vector<uint8_t> ops(count);uint32_t rng=1234567;size_t depth=0;
     for(auto& op:ops){uint32_t n=random_step(rng);op=depth==64?2:depth==0?uint8_t(n&1):(n&1)?2:uint8_t((n>>1)&1);if(op==2)--depth;else ++depth;}
     auto expected=stack_native(ops).checksum;
-    auto run=[&](int mode){auto r=mode==3?stack_native(ops):stack_exa(ops,mode==0?Backend::Interpreted:Backend::Compiled,mode!=2);
+    auto run=[&](int mode){auto r=mode==6?stack_native(ops):stack_exa(ops,mode==0?Backend::Interpreted:(mode==3||mode==5)?Backend::Native:Backend::Compiled,mode!=2,mode==4||mode==5);
         if(r.checksum!=expected)throw std::runtime_error("stack benchmark checksum mismatch");
         benchmark_sink=r.checksum;return r;};
-    std::array<std::vector<double>,4> samples,setups;std::array<StackResult,4> last{};
-    for(int i=0;i<4;++i)run(i);
-    for(int i=0;i<7;++i)for(int j=0;j<4;++j){int k=i%2?3-j:j;last[k]=run(k);samples[k].push_back(last[k].ms);setups[k].push_back(last[k].setup_us);}
-    std::cout<<"\nStateful benchmark: "<<count<<" stack transactions, 35 rules, 7 runs, ms\n"<<"Same push/pop sequence and rolling checksum; term construction and periodic GC included.\n"<<"Checksum: "<<expected<<'\n';
-    const char* names[]={"EXA interpreted + GC","EXA bytecode + GC","EXA bytecode no GC","Native C++ stack"};
-    for(int i=0;i<4;++i){report_samples(names[i],samples[i]);std::sort(setups[i].begin(),setups[i].end());std::cout<<"    setup median="<<setups[i][3]<<" us";if(i!=3)std::cout<<"; arena slots="<<last[i].slots<<"; live="<<last[i].live<<"; slot storage="<<last[i].slots*sizeof(Node)<<" bytes";std::cout<<'\n';}
+    std::array<std::vector<double>,7> samples,setups;std::array<StackResult,7> last{};
+    for(int i=0;i<7;++i)run(i);
+    for(int i=0;i<7;++i)for(int j=0;j<7;++j){int k=i%2?6-j:j;last[k]=run(k);samples[k].push_back(last[k].ms);setups[k].push_back(last[k].setup_us);}
+    std::cout<<"\nStateful benchmark: "<<count<<" stack transactions, 35 rules, 7 runs, ms\n"<<"Same push/pop sequence and rolling checksum; term construction, adaptive compilation and periodic GC included.\n"<<"Checksum: "<<expected<<'\n';
+    const char* names[]={"EXA interpreted + GC","EXA bytecode + GC","EXA bytecode no GC","EXA native + GC","EXA projected bytecode","EXA projected native","Native C++ stack"};
+    for(int i=0;i<7;++i){report_samples(names[i],samples[i]);std::sort(setups[i].begin(),setups[i].end());std::cout<<"    setup median="<<setups[i][3]<<" us";if(i!=6)std::cout<<"; arena slots="<<last[i].slots<<"; live="<<last[i].live<<"; slot storage="<<last[i].slots*sizeof(Node)<<" bytes";if(i==3||i==5)std::cout<<"; native functions="<<last[i].native_count<<"; code bytes="<<last[i].native_bytes<<"; native calls="<<last[i].native_calls<<"; hot record hits="<<last[i].record_hits<<"; grouped calls="<<last[i].group_calls;std::cout<<'\n';}
+}
+void chain_benchmark(size_t repeats){
+    Arena a;Engine e(a);for(int i=0;i<32;++i)e.add(p(a,"State"+std::to_string(i)),p(a,"State"+std::to_string(i+1)));
+    Id start=a.atom("State0"),end=a.atom("State32");uint64_t expected=uint64_t(end)*repeats;
+    auto run=[&](Backend b){e.backend=b;return time_ms([&](){uint64_t sum=0;for(size_t i=0;i<repeats;++i)sum+=e.normalize(start);return sum;},expected);};
+    std::vector<double> bytecode,fused;run(Backend::Compiled);run(Backend::Native);
+    for(int i=0;i<7;++i){if(i%2){fused.push_back(run(Backend::Native));bytecode.push_back(run(Backend::Compiled));}else{bytecode.push_back(run(Backend::Compiled));fused.push_back(run(Backend::Native));}}
+    std::cout<<"\nChain benchmark: "<<repeats<<" normalizations of a 32-rule terminating chain, hot cache\n";
+    report_samples("EXA bytecode",bytecode);report_samples("EXA fused",fused);std::cout<<"Logical fused steps: "<<e.fused_steps<<'\n';
 }
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct Parser {
@@ -417,7 +664,7 @@ struct Parser {
     void end(){ws();if(pos<line.size()&&line[pos]!='#')throw std::runtime_error("unexpected trailing input");}
     Id ground(const Expr& x){if(x.var>=0)throw std::runtime_error("run requires ground term");std::vector<Id> child;for(const auto& c:x.args)child.push_back(ground(c));return a.make(x.tag,child);}
 };
-void run_file(const std::string& path,Backend backend=Backend::Compiled){
+void run_file(const std::string& path,Backend backend=Backend::Native){
     std::ifstream in(path);if(!in)throw std::runtime_error("cannot open "+path);
     Arena a;Engine e(a,backend);Slots slots{e,{}};std::string line;size_t n=0;
     while(std::getline(in,line)){++n;Parser p(a,line);p.ws();if(p.pos==line.size()||line[p.pos]=='#')continue;
@@ -432,8 +679,8 @@ void run_file(const std::string& path,Backend backend=Backend::Compiled){
     }
 }
 int main(int argc,char** argv){try{
-    if(argc==3&&(std::string(argv[1])=="--run"||std::string(argv[1])=="--interpret")){run_file(argv[2],std::string(argv[1])=="--run"?Backend::Compiled:Backend::Interpreted);return 0;}
-    if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--interpret file]");
-    demos();differential_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
-    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));
+    if(argc==3&&(std::string(argv[1])=="--run"||std::string(argv[1])=="--interpret"||std::string(argv[1])=="--bytecode")){run_file(argv[2],std::string(argv[1])=="--run"?Backend::Native:std::string(argv[1])=="--bytecode"?Backend::Compiled:Backend::Interpreted);return 0;}
+    if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--bytecode file|--interpret file]");
+    demos();differential_tests();performance_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
