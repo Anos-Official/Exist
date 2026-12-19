@@ -1,0 +1,297 @@
+PASS: structural addition (2 + 1 = 3)
+PASS: repeated variables enforce equality
+PASS: reject unbound replacement variable
+PASS: atomic network-to-storage exchange and failed-match no-op
+Turing machine: binary increment of 1011
+  Machine(Carry, Cons(1, Cons(0, Cons(1, Nil))), 1, Nil)
+  Machine(Carry, Cons(0, Cons(1, Nil)), 1, Cons(0, Nil))
+  Machine(Carry, Cons(1, Nil), 0, Cons(0, Cons(0, Nil)))
+  Machine(Halt, Cons(1, Nil), 1, Cons(0, Cons(0, Nil)))
+PASS: Turing tape 1011 -> 1100
+PASS: Turing tape extends left (1 -> 10)
+PASS: Turing tape extends right
+PASS: Turing move right onto existing cell
+PASS: nonterminating rule stopped by budget
+PASS: 2,000 adaptive/native/bytecode/interpreted differential cases
+PASS: hot rules executed generated x64 machine code
+PASS: compiled repeated variable compares structural equality
+PASS: indexed dispatch preserves wildcard priority
+PASS: shape cache retains deep pattern checks
+PASS: shape cache invalidated when rules are added
+PASS: adaptive shape dispatch proves constant result without running rule
+PASS: adaptive dispatch preserves priority after wildcard registration
+PASS: nested reduction backend equivalence
+PASS: new rules indexed after execution
+PASS: focused two-slot commit, isolation and no-match
+PASS: invalid two-slot replacement leaves both unchanged
+PASS: collector preserves reachable shared state
+PASS: arena reuses reclaimed node slots
+PASS: collector marks shared descendants once
+PASS: native projected rewrite survives GC and arena changes
+PASS: projected no-match preserves rule order
+PASS: projection avoids input and output wrapper allocation
+PASS: native rule-group dispatch preserves source ordering
+PASS: native group invalidates when rules are added
+PASS: projection materializes root for wildcard fallback
+PASS: projection rejects incompatible result shape
+PASS: native wildcard rule preserves root capture
+PASS: hot immutable records reuse identical allocations
+PASS: hot record cache invalidates on reclamation
+PASS: fusion preserves observable single-step transitions
+PASS: fused chain retains logical step budget
+PASS: fused plans invalidated by new rules
+PASS: fusion rejects cyclic chains
+PASS: frontier parks unmatched continuations without polling
+PASS: unrelated slot publication does not wake coroutine
+PASS: slot publication resumes conditional atomic transaction
+PASS: multi-slot publication deduplicates wakes and exposes full commit
+PASS: explicit wait ignores its own atomic publication
+PASS: identical structural publication does not wake waiters
+PASS: explicit wait resumes on later change
+PASS: unrelated rule registration leaves unmatched task parked
+PASS: rule epoch wakes unmatched but not explicit wait tasks
+PASS: manual wake retries a parked continuation
+PASS: logical timer suspends continuation at specified tick
+PASS: idle scheduler jumps to next timer without polling
+PASS: cancel removes sleeping task and ignores stale timer
+PASS: forgotten names reusable without reusing queued task IDs
+PASS: equal logical timer deadlines
+PASS: equal timers resume in FIFO registration order
+PASS: zero delay yields without sleeping
+PASS: FIFO yield gives each ready coroutine one atomic turn
+PASS: round-robin coroutine order deterministic
+PASS: invalid directive faults one task without publishing slot changes
+PASS: fork produces independently scheduled continuation
+PASS: GC retains suspended compound continuation
+PASS: GC retains completed coroutine result
+PASS: bounded pump yields control even for infinite coroutine
+PASS: scheduled turns execute generated grouped native code
+PASS: frontier scheduler scan/indexed and backend equivalence
+PASS: Strand four real worker lanes prepare one wave
+PASS: Strand staged output remapping
+PASS: Strand faults and unmatched continuations isolated
+PASS: Strand roots survive collection
+PASS: Strand serial and parallel agree through conflicts, timers, fork, GC and pump budgets
+PASS: Strand wildcard uses ordered serial fallback
+PASS: Depth follows first matching branch and repeated variables
+PASS: Depth tests root first
+PASS: Depth visit and level limits
+PASS: Depth exhausted distinct from limits
+PASS: Depth failed edit leaves slot unchanged
+PASS: Depth edits only selected occurrence and wakes dependent coroutine
+PASS: Depth rejects unbound replacement
+PASS: Depth rule-generated branches backtrack after dead end
+PASS: Depth cyclic expansion bounded
+PASS: native Strand chunks preserve nested private allocations and source order
+PASS: parallel native compilation emits and executes multiple priority chunks
+PASS: native Strand code invalidates after rule registration and GC
+PASS: wide Strand batches amortize handoffs without exceeding pump budget
+PASS: parallel Depth preserves exact DFS order, visit budget and level limits
+PASS: parallel Depth earliest branch wins
+PASS: parallel Depth edit publishes only earliest matching occurrence
+PASS: parallel generative Depth materializes winner and ignores later malformed branch
+PASS: parallel Depth propagates errors in logically visited branches
+PASS: parallel Depth cannot spend speculative later branch budget
+PASS: parallel Depth splits after unary prefix
+PASS: batch ordered independent root rewriting and source preservation
+PASS: batch deduplication preserves occurrence and match counts
+PASS: batch roots survive Frontier collection
+PASS: empty batch is valid
+PASS: batch plan invalidates and preserves wildcard priority
+PASS: batch ordered independent root rewriting and source preservation
+PASS: batch deduplication preserves occurrence and match counts
+PASS: batch roots survive Frontier collection
+PASS: empty batch is valid
+PASS: batch plan invalidates and preserves wildcard priority
+PASS: batch ordered independent root rewriting and source preservation
+PASS: batch deduplication preserves occurrence and match counts
+PASS: batch executes generated native materialized group
+PASS: batch roots survive Frontier collection
+PASS: empty batch is valid
+PASS: batch plan invalidates and preserves wildcard priority
+PASS: batch fault in later block leaves destination unchanged
+PASS: batch multi-block tiles preserve order and local handle isolation
+PASS: batch native chunks and result-register capture
+PASS: batch compiled plans reused across calls
+PASS: batch shape cache overflow falls back to ordered indexed matching
+PASS: adaptive lane subsets execute each job exactly once
+PASS: adaptive policy exploits measured cheapest permitted strategy
+PASS: adaptive policy respects updated execution constraints
+PASS: adaptive profiles invalidate on rule changes
+PASS: adaptive scalar proves capture result without executing rule
+PASS: adaptive cold scalar agrees
+PASS: adaptive cold scalar agrees
+PASS: adaptive cold scalar agrees
+PASS: adaptive cold interpretation promotes to bytecode
+PASS: adaptive hot scalar preserves ordered structural results
+PASS: adaptive hot scalar promotes to generated code
+PASS: adaptive normalization selects safe fusion
+PASS: adaptive fusion keeps logical step budget
+PASS: adaptive Strand avoids tiny synchronization barrier
+PASS: adaptive Strand parallelizes costly independent FIFO turns
+PASS: adaptive Strand records actual execution cost
+PASS: adaptive Depth avoids parallelism for small tree
+PASS: adaptive Depth learns serial and parallel costs without changing visits
+PASS: adaptive batch chooses after exact-handle deduplication
+PASS: adaptive batch explores real executions and preserves outputs
+PASS: adaptive batch selects native parallel execution
+PASS: adaptive batch observes new rules and invalidates policy
+PASS: guarded compound trace compiled from variable-dependent chain
+PASS: trace preserves compound rewrite semantics
+PASS: compound trace executes generated machine code
+PASS: trace guard failure falls back
+PASS: trace retains logical rewrite budget
+PASS: trace invalidates after rule registration
+PASS: wildcard disables unsafe trace compilation
+PASS: versioned branch commits more than three slots atomically
+PASS: branch conflict rejects complete stale read set
+PASS: structural interning uses checked content equality
+PASS: minor collection protects aged roots and reclaims unreachable young nodes
+PASS: major collection reclaims unpinned aged nodes
+PASS: arena memory budget enforced
+PASS: Flow automatically batches independent dependencies and skips unused nodes
+PASS: Flow cache roots survive collection
+PASS: Flow dependency changes propagate incrementally
+PASS: ordered Fold preserves left-to-right reduction
+PASS: Flow rejects unresolved dependencies and cycles by construction
+PASS: Depth session yields at logical visit budget
+PASS: resumable DFS and BFS preserve distinct order
+PASS: search continuation and next goal survive GC
+PASS: search structural deduplication detects cycles
+PASS: priority search checks ranked root
+PASS: priority search uses deterministic weighted branch order
+PASS: search invalidates on rule revision
+PASS: typed checked integer operations
+PASS: typed floating operations
+PASS: typed strings and booleans
+PASS: immutable record snapshots share native values
+PASS: parallel Field map preserves copy-on-write snapshots
+PASS: Field zip and rectangular region extraction
+PASS: Field neighborhood stencil handles boundaries
+PASS: Field failure leaves destination unchanged
+PASS: bounded channel applies backpressure
+PASS: channel FIFO roots survive collection
+PASS: Pulse publishes repeated payloads as distinct events
+PASS: priority scheduler honors explicit priority
+PASS: task group cancellation and completion
+PASS: deterministic rewrite journal replays after collection
+PASS: rule analyzer detects exact shadowed pattern
+PASS: file adapter requires host capability
+PASS: capability-gated binary file round trip
+PASS: file capability rejects parent traversal
+PASS: portable rule image round trip across symbol layouts
+PASS: malformed rule image rejected before registration
+PASS: registered C ABI buffer adapter executes checked host call
+PASS: unregistered host adapter denied
+PASS: checked Field matrix multiplication
+PASS: Field convolution handles zero padding
+PASS: guarded trace compiles nested leftmost rewrite
+PASS: bounded loop trace unrolls without assuming termination
+PASS: loop trace obeys logical budget
+PASS: multi-rule trace chooses observed branch
+PASS: trace deoptimizes for earlier priority match
+PASS: parallel resumable BFS preserves serial winner and visits
+PASS: parallel BFS continuation preserves second match
+PASS: parallel generated BFS imports ordered private expansions
+PASS: coroutine join suspends until target completes
+PASS: coroutine join propagates target result
+PASS: joining already completed target resumes immediately
+PASS: speculative Strand overlap validates versions and retries stale jobs
+PASS: speculative retries preserve serial update semantics
+PASS: tiled SIMD float Field map handles vector tail
+PASS: float Field zip supports two vector inputs
+PASS: nonfinite SIMD result rolls back destination
+PASS: typed structural arithmetic participates in normal reduction
+PASS: typed rules retain batch semantics
+PASS: channel send allocation failure leaves queue unchanged
+PASS: channel receive allocation failure leaves queue unchanged
+PASS: async host callback returns buffer
+PASS: network requires explicit loopback capability
+PASS: atomic publication journal replays ordered versions across GC
+PASS: disassembler describes repeated-variable tests
+PASS: wide coroutine atomically rotates four slots
+PASS: wide transaction rejects malformed output before publication
+PASS: ARM64 emitted instructions simulate repeated-variable matching
+PASS: ARM64 emitted group miss preserves rule order
+PASS: ARM64 projected group ABI simulated
+PASS: unboxed integer stores native bits without child node
+PASS: unboxed float arithmetic
+PASS: unboxed scalar literal canonicalization
+PASS: observed trace exact guard protects data-dependent branch
+PASS: fused batch removes intermediate global allocations
+PASS: parallel DFS preserves ordered hit
+PASS: incremental search reuses memoized immutable nodes
+PASS: constraint search checks generated predicate
+PASS: parallel wide transaction projection and publication
+PASS: tape replays host observations without resubmission
+PASS: tape verifies logical timer event order
+PASS: payload budget counts shared values once
+PASS: concrete WAV and RGB frame encoders
+PASS: GPU structural shader generation
+PASS: DAG equality shares exact repeated comparisons at depth 40
+PASS: DAG equality still rejects differing branches
+PASS: DAG memo retains equality depth exhaustion
+PASS: DAG memo cannot survive collection with stale identities
+PASS: exact direct cache repeats proven result
+PASS: exact direct cache invalidates on recycled handle
+PASS: exact direct cache invalidates on registration
+PASS: deep rule discrimination preserves priority, intermediate guards and batch equivalence
+PASS: deep path plans invalidate safely after registration
+PASS: deep rule discrimination preserves priority, intermediate guards and batch equivalence
+PASS: deep path plans invalidate safely after registration
+PASS: deep rule discrimination preserves priority, intermediate guards and batch equivalence
+PASS: deep path plans invalidate safely after registration
+PASS: Modifiers lazily created by adaptive controller
+PASS: adaptive controller delegates large batches to Worker
+PASS: Banker and Porter share batch snapshots with copy-on-write
+PASS: Porter transfers immutable typed value without copying payload
+PASS: Porter destination is isolated from source replacement
+PASS: Banker retains immutable typed data
+PASS: Banker memoizes exact immutable transformations
+PASS: Banker weak memo invalidates at GC
+PASS: Banker caches no-match identity
+PASS: Banker memo invalidates after rule registration
+PASS: Banker snapshots retain arena roots
+PASS: Porter rejects unvalidated invalid batch snapshot
+PASS: Worker automatically delegates checked integer and SIMD Fields
+PASS: controller can disable automatic delegation without changing results
+PASS: Director bounded pump retains queued continuation
+PASS: Director routes Worker to Banker to Porter in order
+PASS: Director forwards shared result without copying payload
+PASS: Director cyclic route respects delivery budget
+PASS: Director route replacement resumes pending event
+PASS: failed Worker packet remains queued without publication
+PASS: Director recovers failed event after rerouting
+PASS: Banker bounded storage preserves old entries after budget failure
+PASS: Director missing destination rejects before consuming payload
+PASS: Director backpressure rejects queue overflow
+PASS: Director queue publishes first event FIFO
+PASS: Director cancellation releases queued payload
+PASS: Director does not provision unused Worker
+PASS: Banker releases named storage
+PASS: structured EXA source expands rules, repeats and multiline expressions
+PASS: structured EXA retains physical source lines
+PASS: quoted punctuation and comments remain literal
+PASS: structured EXA rejects malformed or unbounded source
+PASS: structured EXA rejects malformed or unbounded source
+PASS: structured EXA rejects malformed or unbounded source
+PASS: structured EXA rejects malformed or unbounded source
+PASS: structured EXA rejects malformed or unbounded source
+PASS: controller dynamically provisions multiple units of all four types
+PASS: automatic pipeline reuses allocation-free Banker result and Porter snapshot
+PASS: controller retires idle units and retains Banker storage
+PASS: retired Banker migrates named storage without data loss
+PASS: pipeline reprovisions units after retirement and collection
+PASS: automatic idle aging retires execution units
+PASS: four Worker modifiers collaborate on one task
+PASS: concurrent pipeline wave uses submission snapshots across mutation and GC
+PASS: pipeline wave shares exact-handle deduplication across inputs
+PASS: concurrent pipeline output preserves order and shared result identity
+PASS: identical queued snapshots execute and publish without copying results twice
+PASS: equal handle sequences in distinct snapshots share one execution
+PASS: pipeline reservation rejects duplicate destinations and cancellation releases queue
+PASS: pipeline pump respects logical job budget
+PASS: pipeline wave fault leaves every destination and queued job unchanged
+PASS: failed concurrent wave can retry after cancelling faulty job
+PASS: atomic batch publication validates all destinations before commit
+PASS: concurrent pipelines reuse Banker cache without executing Worker again

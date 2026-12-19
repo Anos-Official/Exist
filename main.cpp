@@ -1047,6 +1047,7 @@ void chain_benchmark(size_t repeats){
 #include "modifier_tests.hpp"
 #include "source.hpp"
 #include "language_tests.hpp"
+#include "modifier_concurrent_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct ModuleAccess{
     std::map<std::string,std::set<std::string>> exports,hidden;
@@ -1305,6 +1306,6 @@ int main(int argc,char** argv){try{
         }
     }
     if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--adaptive file|--native file|--bytecode file|--interpret file] [--allow-files ROOT] [--allow-loopback PORT] [--adapter NAME PATH]");
-    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();feature092_tests();perf10_tests();modifier_tests();language_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
-    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);adaptive_benchmark(n);modifier_benchmark();
+    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();feature092_tests();perf10_tests();modifier_tests();language_tests();modifier_concurrent_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);adaptive_benchmark(n);modifier_benchmark();modifier_concurrent_benchmark();
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

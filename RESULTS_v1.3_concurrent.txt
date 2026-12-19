@@ -1,0 +1,21 @@
+pipelines pending=2 items=16384
+  first into outputA items=8192
+  second into outputB items=8192
+pipelines completed=2
+batch items=16384 unique=16384 matched=16384 tiles=64 native_calls=0 new_native_chunks=0
+expect firstResult passed
+expect secondResult passed
+modifiers automatic=on
+Worker active=4 created=4 retired=0 peak=4
+  Worker#0 jobs=1 items=16384 broadcasts=0 shared_tiles=28 shared_items=7168
+  Worker#1 jobs=1 items=4096 broadcasts=0 shared_tiles=16 shared_items=4096
+  Worker#2 jobs=1 items=2560 broadcasts=0 shared_tiles=10 shared_items=2560
+  Worker#3 jobs=1 items=2560 broadcasts=0 shared_tiles=10 shared_items=2560
+Banker active=1 created=1 retired=0 peak=1
+  Banker#0 keys=0 bytes=0 writes=0 reads=0 hits=0 misses=0 batch_hits=0 batch_misses=2
+Porter active=1 created=1 retired=0 peak=1
+  Porter#0 transfers=2 logical_bytes=65536
+Director active=1 created=1 retired=0 peak=1
+  Director#0 pending=0 delivered=0 emitted=0 auto_jobs=2 routed_jobs=0
+pipeline jobs=2 cached=0
+concurrency team_runs=1 team_peak=4 waves=1 pipeline_peak=2 pending=0

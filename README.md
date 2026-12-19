@@ -1,4 +1,6 @@
-# EXA 1.2 — Exchange Architecture (Exist)
+# EXA 1.3 — Exchange Architecture (Exist)
+
+EXA 1.3 adds cooperative Modifier teams and concurrent pipeline waves with shared dispatch, cross-pipeline deduplication and atomic output publication. See [CONCURRENT_PIPELINES.md](CONCURRENT_PIPELINES.md) and run `modifier_concurrent.exa`.
 
 EXA 1.2 adds dynamic Modifier pools, automatic four-role pipelines, and structured EXA source with blocks, repeat, slot references and assertions. Start with [TUTORIAL.md](TUTORIAL.md), [LANGUAGE.md](LANGUAGE.md), and `language.exa`.
 

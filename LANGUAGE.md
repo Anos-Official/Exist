@@ -1,4 +1,4 @@
-# EXA Language Reference (1.2)
+# EXA Language Reference (1.3)
 EXA is a structural transformation language. Program source consists of
 ordered declarations and commands. It does not require a conventional
 CPU instruction set, register names, or an entry-point function.
@@ -61,6 +61,10 @@ are only permitted in ground values, not rule declarations or search patterns.
 | batchrepeat NAME = N VALUE | Repeat a value |
 | batchapply SRC into DEST | Independent root rewrites |
 | pipeline SRC into DEST | Coordinated Modifier batch execution |
+| pipelinequeue NAME from SRC into DEST | Submit an immutable batch snapshot |
+| pipelinepump [MAX_JOBS] | Progress a concurrent wave |
+| pipelinejobs | Display pending pipelines |
+| pipelinecancel NAME | Cancel a pending pipeline |
 | batchpush NAME VALUE | Append |
 | batchpushslot NAME SLOT | Append named value |
 | batchget NAME INDEX into SLOT | Read item |
@@ -85,9 +89,9 @@ retires idle units without deleting named storage or queued routes.
 
 ## Release verification
 
-The release passed 280 native regression checks, 280 simulated Win64 ABI
-checks, 272 native-disabled checks, 50 existing integration checks and
-50 structured-language/example checks. These include running every tutorial
+The release passed 292 native regression checks, 292 simulated Win64 ABI
+checks, 284 native-disabled checks, 50 existing integration checks and
+51 structured-language/example checks. These include running every tutorial
 excerpt together, the structured program on all four backends, and rejection
 of invalid source. Actual MSVC/Windows execution remains to be verified.
 Run `python integration12.py PATH_TO_EXA` to reproduce the language checks.

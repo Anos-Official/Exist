@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
-project(EXA_Prototype VERSION 1.2.0 LANGUAGES CXX)
+project(EXA_Prototype VERSION 1.3.0 LANGUAGES CXX)
 option(EXA_ENABLE_NATIVE "Enable the x64 runtime native-code generator" ON)
-add_executable(exa main.cpp native.hpp scheduler.hpp scheduler_tests.hpp strand.hpp lanes.hpp depth.hpp depth_parallel.hpp concurrency_tests.hpp parallel_tests.hpp batch.hpp batch_tests.hpp adaptive.hpp adaptive_tests.hpp trace.hpp state.hpp flow.hpp search.hpp data.hpp systems.hpp commands09.hpp feature09_tests.hpp exa_adapter.h image.hpp targets.hpp typed.hpp vectors.hpp host_async.hpp inspect.hpp feature091_tests.hpp arm64.hpp arm64_test.hpp fused_batch.hpp gpu_rules.hpp tape.hpp devices.hpp feature092_tests.hpp perf10_tests.hpp modifiers.hpp modifier_tests.hpp source.hpp language_tests.hpp)
+add_executable(exa main.cpp native.hpp scheduler.hpp scheduler_tests.hpp strand.hpp lanes.hpp depth.hpp depth_parallel.hpp concurrency_tests.hpp parallel_tests.hpp batch.hpp batch_tests.hpp adaptive.hpp adaptive_tests.hpp trace.hpp state.hpp flow.hpp search.hpp data.hpp systems.hpp commands09.hpp feature09_tests.hpp exa_adapter.h image.hpp targets.hpp typed.hpp vectors.hpp host_async.hpp inspect.hpp feature091_tests.hpp arm64.hpp arm64_test.hpp fused_batch.hpp gpu_rules.hpp tape.hpp devices.hpp feature092_tests.hpp perf10_tests.hpp modifiers.hpp modifier_tests.hpp source.hpp language_tests.hpp modifier_concurrent_tests.hpp)
 find_package(Threads REQUIRED)
 target_link_libraries(exa PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
@@ -63,3 +63,5 @@ add_test(NAME exa_feature092_adaptive COMMAND exa --run ${CMAKE_CURRENT_SOURCE_D
 add_test(NAME exa_modifiers COMMAND exa --run ${CMAKE_CURRENT_SOURCE_DIR}/modifiers.exa)
 
 add_test(NAME exa_language COMMAND exa --run ${CMAKE_CURRENT_SOURCE_DIR}/language.exa)
+
+add_test(NAME exa_concurrent_modifiers COMMAND exa --run ${CMAKE_CURRENT_SOURCE_DIR}/modifier_concurrent.exa)

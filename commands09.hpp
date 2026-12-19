@@ -16,6 +16,10 @@ struct Extensions09 {
         if(cmd=="modifiers"){auto mode=p.name();p.end();if(mode!="on"&&mode!="off")throw std::runtime_error("expected on or off");modifiers.automatic=mode=="on";}
         else if(cmd=="modstats"){p.end();print(modifiers.stats());}
         else if(cmd=="modtrim"){p.end();modifiers.maintenance(true);}
+        else if(cmd=="pipelinequeue"){auto name=p.name();require("from");auto src=p.name();require("into");auto dest=p.name();p.end();modifiers.enqueue(name,src,dest);}
+        else if(cmd=="pipelinepump"){size_t budget=p.more()?p.number(256):256;p.end();print("pipelines completed="+std::to_string(modifiers.pump_pipelines(budget)));print(b.stats());}
+        else if(cmd=="pipelinecancel"){auto name=p.name();p.end();print(modifiers.cancel_pipeline(name)?"cancelled":"not pending");}
+        else if(cmd=="pipelinejobs"){p.end();print(modifiers.pipeline_status());}
         else if(cmd=="pipeline"){auto src=p.name();require("into");auto dest=p.name();p.end();modifiers.pipeline(src,dest);print(b.stats());}
         else if(cmd=="modstore"||cmd=="modemit"){
             auto name=p.name();
@@ -26,7 +30,7 @@ struct Extensions09 {
         else if(cmd=="moddrop"){auto key=p.name();p.end();modifiers.drop(key);}
         else if(cmd=="modmemo"){auto src=p.name();require("into");auto dest=p.name();p.end();s.set(dest,modifiers.banker().transform(s.get(src)));}
         else if(cmd=="modcopy"){auto kind=p.name(),src=p.name();require("into");auto dest=p.name();p.end();modifiers.copy(kind,src,dest);}
-        else if(cmd=="modwork"){auto kind=p.name(),src=p.name();require("into");auto dest=p.name();p.end();auto out=modifiers.worker().execute(modifiers.capture(kind,src));modifiers.porter().publish(dest,out);}
+        else if(cmd=="modwork"){auto kind=p.name(),src=p.name();require("into");auto dest=p.name();p.end();modifiers.work(kind,src,dest);}
         else if(cmd=="modroute"){
             auto topic=p.name();require("to");auto role=p.name(),target=p.name();std::string next;
             if(p.more()){require("then");next=p.name();}p.end();

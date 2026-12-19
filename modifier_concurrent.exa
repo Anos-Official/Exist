@@ -1,0 +1,22 @@
+program ConcurrentWork {
+    rules {
+        Job($x) => Done($x);
+    }
+    workers 4;
+    # Distinct inputs, so the controller has independent work to distribute.
+    batch jobs = [];
+    batch other = [];
+    repeat 8192 {
+        batchpush jobs Job(Hello);
+        batchpush other Job(World);
+    }
+    pipelinequeue first from jobs into outputA;
+    pipelinequeue second from other into outputB;
+    pipelinejobs;
+    pipelinepump 2;
+    batchget outputA 0 into firstResult;
+    batchget outputB 8191 into secondResult;
+    expect firstResult == Done(Hello);
+    expect secondResult == Done(World);
+    modstats;
+}

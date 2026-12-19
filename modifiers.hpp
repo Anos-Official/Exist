@@ -17,10 +17,10 @@ enum class ModifierRole {Worker,Banker,Porter,Director};
 struct ModifierWorker {
     Batches& batches;Frontier& frontier;
     std::unique_ptr<BatchExecutor> local;
-    size_t jobs=0,items=0,broadcasts=0;
+    size_t jobs=0,items=0,broadcasts=0,shared_tiles=0,shared_items=0;
     ModifierWorker(Batches& b,Frontier& f,bool independent=false):batches(b),frontier(f){if(independent)local=std::make_unique<BatchExecutor>(f.e);}
     BatchExecutor& executor(){return local?*local:batches.executor;}
-    ModifierPacket execute(const ModifierPacket& packet){
+    ModifierPacket execute(const ModifierPacket& packet,BatchExecutor::Collaboration* team=nullptr){
         if(auto batch=std::get_if<Batches::Snapshot>(&packet.value)){
             const auto& input=batch->get();
             // Uniform exact-handle batches are a single pure rewrite followed
@@ -32,7 +32,7 @@ struct ModifierWorker {
                 batches.executor.stats={input.size(),1,result?input.size():0,0,0,0};
                 ++jobs;items+=input.size();++broadcasts;return output;
             }
-            auto result=executor().apply(input,frontier.pool().lanes);if(local)batches.executor.stats=local->stats;
+            auto result=executor().apply(input,frontier.pool().lanes,team);if(local)batches.executor.stats=local->stats;
             ++jobs;items+=input.size();return ModifierPacket(Batches::Snapshot(std::move(result)));
         }
         if(auto id=std::get_if<Id>(&packet.value)){
@@ -164,11 +164,38 @@ class Modifiers {
     ModifierPool<ModifierPorter> porters_;
     ModifierPool<ModifierDirector> directors_;
     size_t clock=0,automatic_jobs=0,cache_hits=0;
+    size_t team_runs=0,team_peak=0,pipeline_waves=0,pipeline_peak=0,queued_items=0;
+    struct PendingPipeline {std::string name,dest;Batches::Snapshot input;};
+    std::deque<PendingPipeline> pending;
+    static constexpr size_t MAX_PIPELINES=256,MAX_PENDING_ITEMS=2000000;
     size_t width(size_t pressure,size_t divisor)const{return std::min<size_t>(frontier.worker_limit,std::max<size_t>(1,(pressure+divisor-1)/divisor));}
     auto worker_factory(){return [&](size_t i){return std::make_unique<ModifierWorker>(batches,frontier,i!=0);};}
     auto banker_factory(){return [&](size_t){return std::make_unique<ModifierBanker>(slots.e);};}
     auto porter_factory(){return [&](size_t){return std::make_unique<ModifierPorter>(slots,batches,data);};}
     auto director_factory(){return [](size_t){return std::make_unique<ModifierDirector>();};}
+    ModifierPacket execute_team(const Batches::Snapshot& input,size_t demand){
+        auto& leader=workers_.pick(demand,clock,worker_factory());
+        // Small identical workloads retain the broadcast path. Other large
+        // tasks share the leader's immutable dispatch plan across agents.
+        size_t n=width(input.get().size(),2048);
+        if(n<2||slots.e.intrinsics||slots.e.backend==Backend::Interpreted)return leader.execute(ModifierPacket(input));
+        workers_.grow(n,clock,worker_factory());
+        BatchExecutor::Collaboration team;
+        std::array<ModifierWorker*,8> units{};
+        units[0]=&leader;team.agents[0]=&leader.executor();team.count=1;
+        for(size_t i=0;i<n&&team.count<n;++i){
+            auto& unit=workers_.get(i,clock,worker_factory());
+            if(&unit!=&leader){units[team.count]=&unit;team.agents[team.count++]=&unit.executor();}
+        }
+        auto packet=leader.execute(ModifierPacket(input),&team);
+        size_t participating=0;
+        for(size_t i=0;i<team.count;++i)if(team.work[i].tiles){
+            ++participating;units[i]->shared_tiles+=team.work[i].tiles;units[i]->shared_items+=team.work[i].items;
+            if(i){++units[i]->jobs;units[i]->items+=team.work[i].items;}
+        }
+        if(participating>1){++team_runs;team_peak=std::max(team_peak,participating);}
+        return packet;
+    }
     ModifierBanker* find_bank(const std::string& name){
         for(size_t i=0;i<bankers_.entries.size();++i)if(auto& entry=bankers_.entries[i];entry.unit&&entry.unit->stored.count(name)){entry.last=clock;return entry.unit.get();}
         return nullptr;
@@ -226,7 +253,7 @@ public:
         if(output)++cache_hits;
         else{
             size_t before=slots.e.a.live();
-            auto packet=workers_.pick(n,clock,worker_factory()).execute(ModifierPacket(input));
+            auto packet=execute_team(input,n);
             output=std::get<Batches::Snapshot>(packet.value);
             // Only allocation-free actual executions can be automatically
             // memoized, preserving the arena allocation budget semantics.
@@ -234,6 +261,122 @@ public:
         }
         porters_.pick(n,clock,porter_factory()).publish(dest,ModifierPacket(*output));
         ++automatic_jobs;
+    }
+    // Queued pipelines capture immutable inputs at submission. Rule revisions
+    // are evaluated at pump time. No background thread mutates controller state.
+    void enqueue(const std::string& name,const std::string& src,const std::string& dest){
+        if(pending.size()>=MAX_PIPELINES)throw std::runtime_error("pipeline queue budget");
+        for(const auto& job:pending)if(job.name==name||job.dest==dest)throw std::runtime_error("duplicate pending pipeline name or destination");
+        auto input=batches.snapshot(src);size_t n=input.get().size();
+        if(n>MAX_PENDING_ITEMS-queued_items)throw std::runtime_error("pipeline input budget");
+        pending.push_back({name,dest,std::move(input)});queued_items+=n;
+    }
+    bool cancel_pipeline(const std::string& name){
+        for(auto it=pending.begin();it!=pending.end();++it)if(it->name==name){queued_items-=it->input.get().size();pending.erase(it);return true;}
+        return false;
+    }
+    std::string pipeline_status()const{
+        std::string out="pipelines pending="+std::to_string(pending.size())+" items="+std::to_string(queued_items);
+        for(const auto& job:pending)out+="\n  "+job.name+" into "+job.dest+" items="+std::to_string(job.input.get().size());
+        return out;
+    }
+    size_t pump_pipelines(size_t budget){
+        if(!budget||pending.empty())return 0;
+        // Bound each wave to the existing batch budget. Atomic publication is
+        // per wave, with unique destinations and submission-order commits.
+        size_t count=0,total_items=0;
+        while(count<std::min(budget,pending.size())){
+            size_t n=pending[count].input.get().size();
+            if(n>BatchExecutor::MAX_ITEMS-total_items)break;
+            total_items+=n;++count;
+        }
+        if(!count)return 0;
+        std::vector<std::pair<std::string,size_t>> capacities;capacities.reserve(count);
+        for(size_t i=0;i<count;++i)capacities.emplace_back(pending[i].dest,pending[i].input.get().size());
+        batches.ensure_capacity(capacities);
+        size_t n=width(std::max(total_items,count*2048),16384);
+        std::vector<std::optional<Batches::Snapshot>> results(count);
+        std::vector<ModifierBanker*> banks(count);
+        std::vector<size_t> misses;misses.reserve(count);
+        for(size_t i=0;i<count;++i){
+            auto& input=pending[i].input;
+            ++directors_.pick(n,clock,director_factory()).automatic_jobs;
+            bankers_.grow(n,clock,banker_factory());
+            auto& bank=bankers_.get((reinterpret_cast<uintptr_t>(input.identity())>>4)%n,clock,banker_factory());
+            banks[i]=&bank;
+            BatchStats cached{};
+            if(slots.e.automatic())results[i]=bank.lookup_batch(input,cached);
+            if(!results[i])misses.push_back(i);else ++cache_hits;
+        }
+        // Exact shared snapshots need one execution and no result splitting.
+        // Intrinsic evaluation remains per occurrence.
+        std::vector<std::pair<size_t,size_t>> aliases;
+        if(!slots.e.intrinsics&&misses.size()>1){
+            std::unordered_map<const void*,size_t> seen;std::unordered_map<uint64_t,size_t> sequences;
+            std::vector<size_t> distinct;
+            for(auto i:misses){
+                const auto& snap=pending[i].input;const auto& input=snap.get();
+                auto found=seen.find(snap.identity());
+                if(found!=seen.end()){aliases.emplace_back(i,found->second);continue;}
+                // A cheap sampled fingerprint selects one representative.
+                // Exact handle equality is always checked before aliasing.
+                uint64_t fingerprint=input.size();
+                if(!input.empty()){fingerprint=policy_hash(fingerprint,input.front());fingerprint=policy_hash(fingerprint,input[input.size()/2]);fingerprint=policy_hash(fingerprint,input.back());}
+                auto candidate=sequences.find(fingerprint);
+                if(candidate!=sequences.end()&&input==pending[candidate->second].input.get()){
+                    aliases.emplace_back(i,candidate->second);seen.emplace(snap.identity(),candidate->second);
+                }else{
+                    distinct.push_back(i);seen.emplace(snap.identity(),i);sequences.try_emplace(fingerprint,i);
+                }
+            }
+            misses.swap(distinct);
+        }
+        batches.executor.stats={};
+        if(misses.size()==1){
+            auto i=misses.front();size_t before=slots.e.a.live();
+            auto packet=execute_team(pending[i].input,n);results[i]=std::get<Batches::Snapshot>(packet.value);
+            if(slots.e.automatic()&&slots.e.a.live()==before)banks[i]->remember_batch(pending[i].input,*results[i],batches.executor.stats);
+        }else if(!misses.empty()){
+            // Interleave stripes so several pipelines occupy each read-only
+            // wave. One dense deduplication table also shares identical roots
+            // across pipelines, rather than repeating dispatch and JIT work.
+            struct Stripe{size_t job,offset,begin,count;};
+            std::vector<Stripe> stripes;std::vector<Id> combined;combined.reserve(total_items);
+            std::vector<std::vector<Id>> split(count);
+            size_t max_size=0;
+            for(auto i:misses){auto size=pending[i].input.get().size();split[i].resize(size);max_size=std::max(max_size,size);}
+            constexpr size_t STRIPE=256;
+            for(size_t offset=0;offset<max_size;offset+=STRIPE)for(auto i:misses){
+                const auto& input=pending[i].input.get();if(offset>=input.size())continue;
+                size_t amount=std::min(STRIPE,input.size()-offset);
+                stripes.push_back({i,offset,combined.size(),amount});
+                combined.insert(combined.end(),input.begin()+offset,input.begin()+offset+amount);
+            }
+            auto packet=execute_team(Batches::Snapshot(std::move(combined)),n);
+            const auto& values=std::get<Batches::Snapshot>(packet.value).get();
+            // Independent disjoint destination slices can be copied in
+            // parallel. Small copies stay serial to avoid wakeup cost.
+            auto scatter=[&](size_t j){const auto& stripe=stripes[j];std::copy_n(values.begin()+stripe.begin,stripe.count,split[stripe.job].begin()+stripe.offset);};
+            if(values.size()>=65536)frontier.pool().lanes.run(stripes.size(),scatter);
+            else for(size_t j=0;j<stripes.size();++j)scatter(j);
+            for(auto i:misses)results[i]=Batches::Snapshot(std::move(split[i]));
+            // Multi-input waves do not install per-input memo entries:
+            // deduplication and match statistics are wave-wide.
+        }
+        for(auto [alias,original]:aliases)results[alias]=results[original];
+        std::vector<std::pair<std::string,Batches::Snapshot>> outputs;outputs.reserve(count);
+        std::vector<ModifierPorter*> publishers;publishers.reserve(count);
+        for(size_t i=0;i<count;++i){
+            outputs.emplace_back(pending[i].dest,*results[i]);
+            publishers.push_back(&porters_.pick(n,clock,porter_factory()));
+        }
+        batches.set_many(std::move(outputs));
+        for(size_t i=0;i<count;++i){
+            ++publishers[i]->transfers;publishers[i]->bytes+=results[i]->get().size()*sizeof(Id);
+            queued_items-=pending.front().input.get().size();pending.pop_front();
+        }
+        automatic_jobs+=count;++pipeline_waves;pipeline_peak=std::max(pipeline_peak,count);
+        return count;
     }
     void batch(const std::string& src,const std::string& dest){
         if(automatic&&slots.e.automatic()&&batches.get(src).size()>=256)pipeline(src,dest);
@@ -258,6 +401,11 @@ public:
         if(automatic&&slots.e.automatic())porter().copy_data(src,dest);
         else data.copy(src,dest);
     }
+    void work(const std::string& kind,const std::string& src,const std::string& dest){
+        auto packet=capture(kind,src);
+        if(auto input=std::get_if<Batches::Snapshot>(&packet.value))porter().publish(dest,execute_team(*input,width(input->get().size(),16384)));
+        else porter().publish(dest,worker().execute(packet));
+    }
     void copy(const std::string& kind,const std::string& src,const std::string& dest){
         if(kind=="data")porter().copy_data(src,dest);
         else porter().publish(dest,capture(kind,src));
@@ -275,7 +423,10 @@ public:
             std::string next=forward?route.target:route.next;
             if(!next.empty()&&!d.routes.count(next))throw std::runtime_error("unknown Director route "+next);
             auto& agent=directors_.pick(n,clock,director_factory());
-            if(route.role==ModifierRole::Worker)event.packet=workers_.pick(n,clock,worker_factory()).execute(event.packet);
+            if(route.role==ModifierRole::Worker){
+                if(auto batch=std::get_if<Batches::Snapshot>(&event.packet.value))event.packet=execute_team(*batch,n);
+                else event.packet=workers_.pick(n,clock,worker_factory()).execute(event.packet);
+            }
             else if(route.role==ModifierRole::Banker)store(route.target,event.packet,pressure);
             else if(route.role==ModifierRole::Porter)porters_.pick(n,clock,porter_factory()).publish(route.target,event.packet);
             ++agent.routed_jobs;++done;++d.delivered;
@@ -287,6 +438,7 @@ public:
     std::vector<Id> roots()const{
         std::vector<Id> result;for(auto& entry:bankers_.entries)if(entry.unit)entry.unit->roots(result);
         if(directors_.entries[0].unit)directors_.entries[0].unit->roots(result);
+        for(const auto& job:pending)result.insert(result.end(),job.input.get().begin(),job.input.get().end());
         return result;
     }
     std::string stats()const{
@@ -296,11 +448,12 @@ public:
             out+="\n"+std::string(name)+" active="+std::to_string(pool.count())+" created="+std::to_string(pool.created)+" retired="+std::to_string(pool.retired)+" peak="+std::to_string(pool.peak);
             for(size_t i=0;i<pool.entries.size();++i)if(auto& unit=pool.entries[i].unit)out+="\n  "+std::string(name)+"#"+std::to_string(i)+" "+detail(*unit);
         };
-        report("Worker",workers_,[](const auto& w){return "jobs="+std::to_string(w.jobs)+" items="+std::to_string(w.items)+" broadcasts="+std::to_string(w.broadcasts);});
+        report("Worker",workers_,[](const auto& w){return "jobs="+std::to_string(w.jobs)+" items="+std::to_string(w.items)+" broadcasts="+std::to_string(w.broadcasts)+" shared_tiles="+std::to_string(w.shared_tiles)+" shared_items="+std::to_string(w.shared_items);});
         report("Banker",bankers_,[](const auto& b){return "keys="+std::to_string(b.stored.size())+" bytes="+std::to_string(b.bytes)+" writes="+std::to_string(b.writes)+" reads="+std::to_string(b.reads)+" hits="+std::to_string(b.hits)+" misses="+std::to_string(b.misses)+" batch_hits="+std::to_string(b.batch_hits)+" batch_misses="+std::to_string(b.batch_misses);});
         report("Porter",porters_,[](const auto& p){return "transfers="+std::to_string(p.transfers)+" logical_bytes="+std::to_string(p.bytes);});
         report("Director",directors_,[](const auto& d){return "pending="+std::to_string(d.queue.size())+" delivered="+std::to_string(d.delivered)+" emitted="+std::to_string(d.emitted)+" auto_jobs="+std::to_string(d.automatic_jobs)+" routed_jobs="+std::to_string(d.routed_jobs);});
         if(automatic_jobs)out+="\npipeline jobs="+std::to_string(automatic_jobs)+" cached="+std::to_string(cache_hits);
+        if(team_runs||pipeline_waves||!pending.empty())out+="\nconcurrency team_runs="+std::to_string(team_runs)+" team_peak="+std::to_string(team_peak)+" waves="+std::to_string(pipeline_waves)+" pipeline_peak="+std::to_string(pipeline_peak)+" pending="+std::to_string(pending.size());
         return out;
     }
 };

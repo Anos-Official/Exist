@@ -1,4 +1,4 @@
-# EXA 1.2 — Modifiers
+# EXA 1.3 — Modifiers
 The adaptive controller can provision four local specialized execution units.
 They are not external adapters, do not require host capabilities, and cannot
 publish outside the controller's existing slot/batch/data boundaries.
@@ -57,6 +57,10 @@ modifiers on
 modstats
 modtrim
 pipeline SOURCE into DEST
+pipelinequeue NAME from SOURCE into DEST
+pipelinepump [MAX_JOBS]
+pipelinejobs
+pipelinecancel NAME
 modstore KEY = Term(A)
 modstore KEY slot SLOT
 modstore KEY batch BATCH
@@ -124,7 +128,5 @@ batch; the adaptive backend alone enables automatic reuse. Large numeric
 Field instructions still use their specialized Worker path, while pure
 copies use Porter without unnecessary computation.
 
-Instances are distinct execution sessions, not new OS threads. A single
-batch is executed by one selected Worker which uses the shared parallel lane
-pool; multiple Worker sessions and their plan caches are used across jobs.
+Instances are distinct execution sessions, not new OS threads. A large batch can be worked on by several Worker sessions simultaneously, sharing the selected dispatch plan and persistent parallel lanes. Independent job submissions can also share a concurrent wave. See [CONCURRENT_PIPELINES.md](CONCURRENT_PIPELINES.md).
 Directors preserve a shared FIFO ordering for explicit events.

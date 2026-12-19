@@ -109,9 +109,16 @@ public:
     static constexpr size_t MAX_ITEMS=1000000;
     BatchStats stats;
     explicit BatchExecutor(Engine& engine):e(engine){}
-    std::vector<Id> apply(const std::vector<Id>& input,LanePool& lanes){
+    struct Collaboration {
+        struct alignas(64) Work {size_t tiles=0,items=0,native_calls=0;};
+        std::array<BatchExecutor*,8> agents{};
+        std::array<Work,8> work{};
+        size_t count=0;
+    };
+    std::vector<Id> apply(const std::vector<Id>& input,LanePool& lanes,Collaboration* team=nullptr){
         if(input.size()>MAX_ITEMS)throw std::runtime_error("batch item budget exceeded");
         stats={};stats.items=input.size();
+        if(team)team->work={};
         if(input.empty())return {};
         if(e.intrinsics){std::vector<Id> out;out.reserve(input.size());for(auto id:input){auto result=e.rewrite(id);out.push_back(result.value_or(id));if(result)++stats.matched;}stats.unique=input.size();return out;}
         if(revision!=e.code.size()){groups.clear();path_groups.clear();native_cache_chunks=native_cache_bytes=0;revision=e.code.size();}
@@ -192,14 +199,19 @@ public:
             for(size_t begin=0;begin<items.size();begin+=block){
                 const size_t end=std::min(begin+block,items.size()),count=(end-begin+TILE-1)/TILE;
                 stats.tiles+=count;tiles.resize(count);
-                lanes.run(count,[&](size_t t){
+                auto execute_tile=[&](size_t t,size_t lane){
                     auto& tile=tiles[t];tile.staged.clear();tile.error=nullptr;tile.calls=0;
                     try{
                         std::array<Id,MAX_REGS> regs;
                         NativeContext ctx{&e.a,e.a.nodes.data(),regs.data(),{},{},{},{},&tile.staged};
-                        for(size_t i=begin+t*TILE;i<std::min(begin+(t+1)*TILE,end);++i)plan(items[i],tile,regs,ctx,use_native);
+                        size_t first=begin+t*TILE,last=std::min(begin+(t+1)*TILE,end);
+                        auto* agent=team?team->agents[lane]:this;
+                        for(size_t i=first;i<last;++i)agent->plan(items[i],tile,regs,ctx,use_native);
+                        if(team){auto& work=team->work[lane];++work.tiles;work.items+=last-first;work.native_calls+=tile.calls;}
                     }catch(...){tile.error=std::current_exception();}
-                },active);
+                };
+                if(team)lanes.run_lanes(count,execute_tile,std::min(active,team->count));
+                else lanes.run(count,[&](size_t t){execute_tile(t,0);},active);
                 // Check every lane before importing anything in this block.
                 for(auto& tile:tiles)if(tile.error)std::rethrow_exception(tile.error);
                 for(size_t t=0;t<count;++t){
@@ -259,6 +271,42 @@ public:
             snapshot.owner=&e.a;snapshot.epoch=e.a.collections;
         }
         size_t after=items.size();values.insert_or_assign(name,std::move(snapshot));total=total-before+after;
+    }
+    void ensure_capacity(const std::vector<std::pair<std::string,size_t>>& outputs)const{
+        size_t next=total;std::set<std::string> names;
+        for(const auto& output:outputs){
+            if(!names.insert(output.first).second)throw std::runtime_error("duplicate batch destination");
+            auto it=values.find(output.first);if(it!=values.end())next-=it->second.get().size();
+        }
+        for(const auto& output:outputs){
+            if(output.second>BatchExecutor::MAX_ITEMS||output.second>2000000-next)throw std::runtime_error("batch storage budget exceeded");
+            next+=output.second;
+        }
+    }
+    void set_many(std::vector<std::pair<std::string,Snapshot>> outputs){
+        size_t next=total;std::set<std::string> names;
+        for(auto& output:outputs){
+            if(!names.insert(output.first).second)throw std::runtime_error("duplicate batch destination");
+            auto it=values.find(output.first);if(it!=values.end())next-=it->second.get().size();
+        }
+        std::set<const void*> verified;
+        for(auto& output:outputs){
+            auto& snapshot=output.second;const auto& items=snapshot.get();
+            if(items.size()>BatchExecutor::MAX_ITEMS||items.size()>2000000-next)throw std::runtime_error("batch storage budget exceeded");
+            next+=items.size();
+            if(snapshot.owner!=&e.a||snapshot.epoch!=e.a.collections){
+                if(verified.insert(snapshot.identity()).second)for(auto id:items)if(!e.a.valid(id))throw std::runtime_error("invalid batch item");
+                snapshot.owner=&e.a;snapshot.epoch=e.a.collections;
+            }
+        }
+        // Reserve all storage and create new names before replacing old ones.
+        std::vector<size_t> inserted;inserted.reserve(outputs.size());
+        values.reserve(values.size()+outputs.size());
+        try{for(size_t i=0;i<outputs.size();++i)if(!values.count(outputs[i].first)){
+            values.emplace(outputs[i].first,outputs[i].second);inserted.push_back(i);
+        }}catch(...){for(auto i:inserted)values.erase(outputs[i].first);throw;}
+        for(auto& output:outputs)values.at(output.first)=std::move(output.second);
+        total=next;
     }
     void push(const std::string& name,Id item){
         if(!e.a.valid(item))throw std::runtime_error("invalid batch item");

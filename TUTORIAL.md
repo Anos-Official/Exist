@@ -308,7 +308,31 @@ deliveries. `modstats` shows which units are active. You can use the
 automatic `pipeline` instruction instead when you simply want to
 transform a batch and publish the result.
 
-## 10. Build a complete program
+## 10. Run several pipelines together
+
+When you have independent collections, submit the work first, then let
+EXA execute a concurrent wave.
+
+```exa
+pipelinequeue ordersA from jobs into resultA
+pipelinequeue ordersB from jobs into resultB
+pipelinepump 2
+batchshow resultA
+batchshow resultB
+```
+
+The input is captured when its job is submitted. Changes to the original
+batch afterward do not change the queued input. Give concurrent jobs
+different output names. If a second job requires the first job's output,
+pump the first job before submitting the dependent one.
+
+Large jobs can use several Workers together. Identical inputs may
+share their work, so equal results need not be constructed twice.
+The output names become available after a successful wave.
+Use `pipelinejobs` to check what is pending and `pipelinecancel NAME`
+to remove a queued job.
+
+## 11. Build a complete program
 
 Try [language.exa](language.exa). It uses rules, structural arithmetic,
 slots, references, assertions, a repeat block and an automatically
