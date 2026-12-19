@@ -18,6 +18,15 @@
 #define EXA_NATIVE_X64 0
 #endif
 
+#if !defined(EXA_DISABLE_NATIVE) && (defined(__aarch64__) || defined(_M_ARM64)) && (defined(_WIN32) || defined(__linux__))
+#define EXA_NATIVE_ARM64 1
+#if !defined(_WIN32)
+#include <sys/mman.h>
+#endif
+#else
+#define EXA_NATIVE_ARM64 0
+#endif
+#define EXA_NATIVE_SUPPORTED (EXA_NATIVE_X64 || EXA_NATIVE_ARM64)
 // Exercise Win64 register/stack lowering from GCC on Linux when requested.
 // OS virtual-memory APIs remain platform-specific.
 #if defined(_WIN32) || defined(EXA_TEST_WIN64_ABI)
@@ -52,6 +61,7 @@ inline Id EXA_CALL native_make(NativeContext* c,Sym tag,uint32_t arity,const Id*
 inline uint32_t EXA_CALL native_equal(NativeContext* c,Id x,Id y) noexcept {
     try{return c->arena->equal(x,y)?1u:0u;}catch(...){c->error=std::current_exception();return 2;}
 }
+#include "arm64.hpp"
 class NativeProgram {
 public:
     using Entry=Id(EXA_CALL *)(NativeContext*);
@@ -61,7 +71,7 @@ public:
     NativeProgram(const NativeProgram&)=delete;
     NativeProgram& operator=(const NativeProgram&)=delete;
     ~NativeProgram(){
-#if EXA_NATIVE_X64
+#if EXA_NATIVE_SUPPORTED
         if(memory){
 #if defined(_WIN32)
             VirtualFree(memory,0,MEM_RELEASE);
@@ -72,7 +82,7 @@ public:
 #endif
     }
     static bool supported(){
-#if EXA_NATIVE_X64
+#if EXA_NATIVE_SUPPORTED
         Node n{17,3,{}};uint32_t header=0;std::memcpy(&header,&n,4);
         return sizeof(Node)==20&&offsetof(Node,args)==4&&header==(17u|(3u<<29));
 #else
@@ -182,13 +192,16 @@ public:
         }
         w.finish();
         return std::move(w.bytes);
+#elif EXA_NATIVE_ARM64
+        if(!supported())return {};
+        return Arm64Emitter::emit_many(rules,projected,group);
 #else
         (void)rules;(void)projected;(void)group;return {};
 #endif
     }
     static bool allocate(NativeProgram& result,size_t size){
         result.size=size;
-#if EXA_NATIVE_X64
+#if EXA_NATIVE_SUPPORTED
 #if defined(_WIN32)
         result.memory=VirtualAlloc(nullptr,size,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
         return result.memory!=nullptr;
@@ -202,7 +215,7 @@ public:
 #endif
     }
     static bool seal(NativeProgram& result){
-#if EXA_NATIVE_X64
+#if EXA_NATIVE_SUPPORTED
 #if defined(_WIN32)
         DWORD old=0;if(!VirtualProtect(result.memory,result.size,PAGE_EXECUTE_READ,&old))return false;
         return FlushInstructionCache(GetCurrentProcess(),result.memory,result.size)!=0;

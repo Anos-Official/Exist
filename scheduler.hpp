@@ -37,8 +37,8 @@ struct Frontier {
     std::priority_queue<Timer> timers;
     uint64_t tick=0,ticket=0,fork_serial=0;Stats stats;
     bool priority_enabled=false,speculative=false;size_t speculative_retries=0;
-    size_t worker_limit=2;std::unique_ptr<StrandPool> strand_pool;std::vector<StrandJob> wave_jobs;
-    void workers(size_t n){if(n<1||n>8)throw std::runtime_error("workers must be 1..8");strand_pool.reset();worker_limit=n;}
+    size_t worker_limit=2;std::unique_ptr<StrandPool> strand_pool,wide_pool;std::vector<StrandJob> wave_jobs;
+    void workers(size_t n){if(n<1||n>8)throw std::runtime_error("workers must be 1..8");strand_pool.reset();wide_pool.reset();worker_limit=n;}
     explicit Frontier(Slots& systems,WakeMode m=WakeMode::Indexed):
         slots(systems),e(systems.e),a(e.a),mode(m),resume(a.symbol("Resume")),
         commit(a.symbol("Commit")),yield(a.symbol("Yield")),wait(a.symbol("Wait")),
@@ -216,35 +216,43 @@ struct Frontier {
         for(size_t i=0;i<t.slots.size();++i)job.input[i+1]=slots.get(t.slots[i]);
         return job;
     }
+    Id wide_input(const Task& t){
+        Id tail=a.make(txn_nil);
+        for(auto it=t.slots.rbegin();it!=t.slots.rend();++it)tail=a.make(txn_cons,{slots.get(*it),tail});
+        return tail;
+    }
+    void finish_wide(TaskId id,Id directive,Id tail){
+        auto& t=tasks[id];std::vector<Id> values;values.reserve(t.slots.size());
+        for(size_t j=0;j<t.slots.size();++j){Node n=a.nodes[tail];if(n.tag!=txn_cons||n.arity!=2)throw std::runtime_error("transaction result length");values.push_back(n.args[0]);tail=n.args[1];}
+        Node end=a.nodes[tail];if(end.tag!=txn_nil||end.arity!=0)throw std::runtime_error("transaction result length");
+        finish_commit(id,directive,values.data());
+    }
     void turn(TaskId id){
         tasks[id].state=TaskState::Running;++stats.attempts;
         try{
             if(tasks[id].wide){
-                auto& t=tasks[id];auto tail=a.make(txn_nil);
-                for(auto it=t.slots.rbegin();it!=t.slots.rend();++it)tail=a.make(txn_cons,{slots.get(*it),tail});
+                auto& t=tasks[id];auto tail=wide_input(t);
                 auto next=e.rewrite(a.make(resume_txn,{t.continuation,tail}));
                 if(!next){park(id,true);return;}
                 Node result=a.nodes[*next];
                 if(result.tag!=commit_txn||result.arity!=2)throw std::runtime_error("expected CommitTxn(directive,list)");
-                std::vector<Id> values;values.reserve(t.slots.size());tail=result.args[1];
-                for(size_t j=0;j<t.slots.size();++j){Node n=a.nodes[tail];if(n.tag!=txn_cons||n.arity!=2)throw std::runtime_error("transaction result length");values.push_back(n.args[0]);tail=n.args[1];}
-                Node end=a.nodes[tail];if(end.tag!=txn_nil||end.arity!=0)throw std::runtime_error("transaction result length");
-                finish_commit(id,result.args[0],values.data());
+                finish_wide(id,result.args[0],result.args[1]);
             }else{auto job=input_for(id);finish_turn(id,e.project(resume,job.input.data(),job.count,commit,job.count));}
-        }
-        catch(const std::exception& error){fault(id,error);}
+        }catch(const std::exception& error){fault(id,error);}
     }
     StrandPool& pool(){if(!strand_pool)strand_pool=std::make_unique<StrandPool>(e,resume,commit,worker_limit);return *strand_pool;}
     size_t wave(size_t budget){
         if(worker_limit<2||budget<2||!e.wildcards.empty()||e.backend==Backend::Interpreted)return 0;
+        bool wide=tasks[ready.front()].wide;
+        Sym input_tag=wide?resume_txn:resume,output_tag=wide?commit_txn:commit;
         std::array<int,5> eligibility{}; // 0 unknown, 1 eligible, -1 serial
         auto eligible=[&](TaskId id){
             const auto& t=tasks[id];
-            if(t.state!=TaskState::Ready||!t.threaded||t.wide)return false;
-            auto count=t.slots.size()+1;auto& safe=eligibility[count];
+            if(t.state!=TaskState::Ready||!t.threaded||t.wide!=wide)return false;
+            auto count=wide?2:t.slots.size()+1;auto& safe=eligibility[count];
             if(!safe){
-                safe=1;if(auto bucket=e.lookup(resume,count))
-                    for(auto i:*bucket)if(!e.code[i].projectable(commit,count)){safe=-1;break;}
+                safe=1;if(auto bucket=e.lookup(input_tag,count))
+                    for(auto i:*bucket)if(!e.code[i].projectable(output_tag,count)){safe=-1;break;}
             }
             return safe==1;
         };
@@ -263,11 +271,11 @@ struct Frontier {
         std::optional<AdaptivePolicy::Decision> decision;
         size_t active=worker_limit;bool use_native=true;
         if(e.automatic()){
-            unsigned arities=0;for(auto id:ids)arities|=1u<<(tasks[id].slots.size()+1);
+            unsigned arities=0;for(auto id:ids)arities|=1u<<(wide?2:tasks[id].slots.size()+1);
             uint64_t key=policy_hash(policy_hash(arities,size_class(ids.size())),worker_limit);
             key=policy_hash(key,Engine::key(a.nodes[tasks[ids.front()].continuation].tag,a.nodes[tasks[ids.front()].continuation].arity));
             auto& profile=e.policy().profile(Family::Strand,key);
-            if(!profile.calls)for(size_t count=1;count<=4;++count)if(arities&(1u<<count))profile.work=std::max(profile.work,e.estimate(resume,count));
+            if(!profile.calls)for(size_t count=1;count<=4;++count)if(arities&(1u<<count))profile.work=std::max(profile.work,e.estimate(input_tag,count));
             size_t cost=profile.work;uint32_t options=strategy_bit(Strategy::Serial);
             bool enough=ids.size()>=8||cost>=64;
             if(enough){
@@ -281,9 +289,13 @@ struct Frontier {
             }
             decision=e.policy().choose(Family::Strand,key,options,preferred);
             if(decision->mode==Strategy::Serial){
-                for(size_t i=0;i<ids.size();++i)ready.pop_front();
-                for(auto id:ids){++tick;turn(id);release_timers();}
-                e.policy().observe(*decision,ids.size());return ids.size();
+                size_t completed=0;
+                if(!priority_enabled)for(size_t i=0;i<ids.size();++i)ready.pop_front();
+                for(auto id:ids){
+                    if(priority_enabled){order_ready();if(ready.empty()||ready.front()!=id)break;ready.pop_front();}
+                    ++tick;turn(id);release_timers();++completed;
+                }
+                e.policy().observe(*decision,completed);return completed;
             }
             active=strategy_lanes(decision->mode);use_native=strategy_native(decision->mode);
         }
@@ -293,26 +305,35 @@ struct Frontier {
         auto& jobs=wave_jobs;
         for(size_t i=0;i<ids.size();++i){
             auto& job=jobs[i];const auto& t=tasks[ids[i]];
-            job.count=t.slots.size()+1;job.input[0]=t.continuation;
-            for(size_t j=0;j<t.slots.size();++j)job.input[j+1]=slots.get(t.slots[j]);
+            job.count=wide?2:t.slots.size()+1;job.input[0]=t.continuation;
+            if(wide)job.input[1]=wide_input(t);
+            else for(size_t j=0;j<t.slots.size();++j)job.input[j+1]=slots.get(t.slots[j]);
             job.native_calls=0;job.proposal.matched=false;job.proposal.error=nullptr;
             job.proposal.output.fill(0);job.proposal.staged.clear();
         }
-        pool().run(jobs,use_native,active);
-        for(size_t i=0;i<ids.size();++i)ready.pop_front();
-        ++stats.waves;stats.parallel_turns+=ids.size();stats.max_width=std::max<uint64_t>(stats.max_width,ids.size());
+        if(wide){if(!wide_pool)wide_pool=std::make_unique<StrandPool>(e,resume_txn,commit_txn,worker_limit);wide_pool->run(jobs,use_native,active);}
+        else pool().run(jobs,use_native,active);
+        if(!priority_enabled)for(size_t i=0;i<ids.size();++i)ready.pop_front();
+        size_t completed=0;
+        ++stats.waves;stats.max_width=std::max<uint64_t>(stats.max_width,ids.size());
         for(size_t i=0;i<ids.size();++i){
-            auto id=ids[i];++tick;
+            auto id=ids[i];
+            if(priority_enabled){order_ready();if(ready.empty()||ready.front()!=id)break;ready.pop_front();}
+            ++tick;++completed;++stats.parallel_turns;
             bool stale=false;
             if(speculative)for(size_t j=0;j<stamps[i].size();++j)if(slots.version(tasks[id].slots[j])!=stamps[i][j])stale=true;
             if(stale){++speculative_retries;turn(id);release_timers();continue;}
             tasks[id].state=TaskState::Running;++stats.attempts;
-            try{finish_turn(id,jobs[i].proposal.publish(a));}
+            try{
+                auto output=jobs[i].proposal.publish(a);
+                if(wide){if(output)finish_wide(id,(*output)[0],(*output)[1]);else park(id,true);}
+                else finish_turn(id,output);
+            }
             catch(const std::exception& error){fault(id,error);}
             release_timers();
         }
-        if(decision)e.policy().observe(*decision,ids.size());
-        return ids.size();
+        if(decision)e.policy().observe(*decision,completed);
+        return completed;
     }
     void order_ready(){
         if(!priority_enabled)return;
@@ -335,15 +356,7 @@ struct Frontier {
     bool group_done(const std::string& name)const{
         bool any=false;for(auto& t:tasks)if(t.group==name){any=true;if(!terminal(t.state))return false;}return any;
     }
-    size_t priority_budget(size_t budget)const{
-        if(!priority_enabled)return budget;
-        if(!timers.empty()||!parked.empty()||!join_watchers.empty()||ready.empty())return 1;
-        auto& first=tasks[ready.front()];
-        for(auto id:ready){auto& t=tasks[id];if(t.state!=TaskState::Ready)continue;
-            if(t.priority!=first.priority||t.queued!=first.queued||t.deadline!=UINT64_MAX)return 1;
-        }
-        return budget;
-    }
+    size_t priority_budget(size_t budget)const{return budget;}
     Pump pump(size_t budget){
         size_t turns=0;
         while(turns<budget){

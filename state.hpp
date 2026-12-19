@@ -7,6 +7,7 @@ class StateBank {
     std::map<std::string,std::map<std::string,Entry>> branches;
     std::map<std::string,Id> pins;
     std::map<std::string,std::vector<Id>> regions;
+    std::map<std::string,size_t> region_limits;
     struct Shared{Id id;uint64_t hash;};
     std::unordered_map<uint64_t,std::vector<Id>> interned;
     size_t revision=0;
@@ -21,8 +22,9 @@ public:
     }
     void pin(const std::string& name,Id id){if(!slots.e.a.valid(id))throw std::runtime_error("invalid pin");pins[name]=id;}
     void unpin(const std::string& name){if(!pins.erase(name))throw std::runtime_error("unknown pin");}
-    void region(const std::string& name,Id id){if(!slots.e.a.valid(id))throw std::runtime_error("invalid region root");regions[name].push_back(id);}
-    void release(const std::string& name){if(!regions.erase(name))throw std::runtime_error("unknown region");}
+    void region_limit(const std::string& name,size_t n){if(!n||regions[name].size()>n)throw std::runtime_error("region root budget");region_limits[name]=n;}
+    void region(const std::string& name,Id id){if(!slots.e.a.valid(id))throw std::runtime_error("invalid region root");if(regions[name].size()>=(region_limits.count(name)?region_limits.at(name):100000))throw std::runtime_error("region root budget");regions[name].push_back(id);}
+    void release(const std::string& name){if(!regions.erase(name))throw std::runtime_error("unknown region");region_limits.erase(name);}
     void branch(const std::string& name,const std::vector<std::string>& names){
         if(branches.count(name)||names.size()>1024)throw std::runtime_error("invalid branch");
         std::map<std::string,Entry> b;

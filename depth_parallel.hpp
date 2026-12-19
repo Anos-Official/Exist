@@ -57,6 +57,27 @@ struct DepthOverlay {
         }
         return {};
     }
+    std::optional<Id> rewrite(Id root){
+        Node node=at(root);auto* bucket=e.lookup(node.tag,node.arity);
+        size_t i=0,j=0;std::array<Id,MAX_REGS> regs{};
+        while((bucket&&i<bucket->size())||j<e.wildcards.size()){
+            size_t id=(j==e.wildcards.size()||(bucket&&i<bucket->size()&&(*bucket)[i]<e.wildcards[j]))?(*bucket)[i++]:e.wildcards[j++];
+            auto& rule=e.code[id];regs[0]=root;bool ok=true;
+            for(auto& t:rule.tests){
+                if(t.op==MatchOp::Equal){if(!equal(regs[t.src],regs[t.other])){ok=false;break;}continue;}
+                Node n=at(regs[t.src]);if(n.tag!=t.tag||n.arity!=t.arity){ok=false;break;}
+                for(size_t k=0;k<t.arity;++k)regs[t.other+k]=n.args[k];
+            }
+            if(!ok)continue;
+            for(auto& b:rule.builds){
+                if(b.constant!=NONE){regs[b.dest]=b.constant;continue;}
+                Id args[4]{};for(size_t k=0;k<b.arity;++k)args[k]=regs[b.args[k]];
+                regs[b.dest]=make(b.tag,args,b.arity);
+            }
+            return regs[rule.result];
+        }
+        return {};
+    }
     // Materialize only the winning reachable graph, not speculative garbage.
     void import(DepthResult& result,Arena& arena)const{
         std::vector<Id> copied(nodes.size(),NONE);

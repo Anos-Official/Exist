@@ -1,0 +1,30 @@
+workers 4
+rule Choice($x) when $x is A => Selected
+rule Choice($x) => Rejected
+run Choice(A)
+run Choice(B)
+intrinsics on
+run Compute(add,I64.-4,I64.46)
+run Compute(mul,F64.2.5,F64.2)
+intrinsics off
+rule Start($x) => Middle($x)
+rule Middle($x) => End($x)
+slot one = Start(A)
+slot two = Start(B)
+autobatch on
+apply one
+apply two
+autobatch off
+batch list = [Start(A),Start(B)]
+batchchain list finished 2
+batchshow finished
+search find = Tree(Box(Miss),Hit(A)) until Hit($x) dfs
+searchpump find 100
+searchrebase find Tree(Box(Miss),Hit(A))
+searchpump find 100
+data pixels = buffer "RGB"
+ppm pixels image 1 1
+datashow image
+data samples = buffer "ABCD"
+wav samples audio 8000 1
+datashow audio

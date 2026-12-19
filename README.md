@@ -1,4 +1,6 @@
-# EXA 0.9.1 — Exchange Architecture (Exist)
+# EXA 0.9.2 — Exchange Architecture (Exist)
+
+EXA 0.9.2 adds observed traces, fused and automatic batching, unboxed scalar leaves, parallel wide transactions, incremental constraint search, typed offline exports, ARM64 JIT generation, structural GPU shaders, host replay, explicit network endpoints, isolated rule-image execution and device encoders. See [FEATURES092.md](FEATURES092.md) for exact capabilities and hardware validation boundaries.
 
 EXA 0.9.1 adds guarded nested/loop traces, ordered parallel resumable BFS, coroutine joins, speculative Strands, wide transactions, typed arithmetic and SIMD Fields, C++ AOT/WASM output, GPU Field shader generation, asynchronous host adapters, module visibility and publication journals. See [FEATURES091.md](FEATURES091.md) and run `feature091.exa`.
 

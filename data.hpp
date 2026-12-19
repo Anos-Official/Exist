@@ -13,11 +13,33 @@ public:
 private:
     std::map<std::string,Ref> values;
     static constexpr size_t MAX=1000000;
+    size_t byte_limit=64*1024*1024;
+    size_t bytes_with(const std::string& name,const Ref& replacement)const{
+        std::set<const Value*> seen;size_t total=0;
+        auto scan=[&](auto&& self,const Ref& v)->void{
+            if(!seen.insert(v.get()).second)return;
+            total+=sizeof(Value);
+            std::visit([&](auto& x){using T=std::decay_t<decltype(x)>;
+                if constexpr(std::is_same_v<T,std::string>||std::is_same_v<T,Buffer>)total+=x.size();
+                else if constexpr(std::is_same_v<T,Field>||std::is_same_v<T,FloatField>)total+=x.cells.size()*8;
+                else if constexpr(std::is_same_v<T,Record>)for(auto& entry:x){total+=entry.first.size()+sizeof(Ref);self(self,entry.second);}
+            },v->data);
+        };
+        for(auto& entry:values)if(entry.first!=name)scan(scan,entry.second);
+        if(replacement)scan(scan,replacement);
+        return total;
+    }
+    void put_ref(const std::string& name,Ref value){
+        if(bytes_with(name,value)>byte_limit)throw std::runtime_error("data byte budget");
+        values[name]=std::move(value);
+    }
 public:
-    template<class T> void set(const std::string& n,T value){values[n]=std::make_shared<const Value>(Value{std::move(value)});}
+    template<class T> void set(const std::string& n,T value){put_ref(n,std::make_shared<const Value>(Value{std::move(value)}));}
+    size_t bytes()const{return bytes_with("",{});}
+    void limit(size_t n){if(n<bytes())throw std::runtime_error("data limit below live bytes");byte_limit=n;}
     Ref get(const std::string& n)const{return values.at(n);}
     template<class T> const T& as(const std::string& n)const{return std::get<T>(get(n)->data);}
-    void copy(const std::string& src,const std::string& dst){values[dst]=get(src);}
+    void copy(const std::string& src,const std::string& dst){put_ref(dst,get(src));}
     void drop(const std::string& n){if(!values.erase(n))throw std::runtime_error("unknown data");}
     static int64_t arithmetic(int64_t a,int64_t b,const std::string& op){
         using L=std::numeric_limits<int64_t>;
@@ -115,7 +137,7 @@ public:
     double float_sum(const std::string& src)const{double out=0;for(auto x:as<FloatField>(src).cells)out+=x;if(!std::isfinite(out))throw std::runtime_error("nonfinite field sum");return out;}
     void record_set(const std::string& src,const std::string& key,const std::string& value,const std::string& dest){auto r=as<Record>(src);r.insert_or_assign(key,get(value));set(dest,std::move(r));}
     void record(const std::string& name,const std::vector<std::pair<std::string,std::string>>& fields){Record out;for(auto& x:fields)if(!out.emplace(x.first,get(x.second)).second)throw std::runtime_error("duplicate record field");set(name,std::move(out));}
-    void record_get(const std::string& src,const std::string& key,const std::string& dest){values[dest]=as<Record>(src).at(key);}
+    void record_get(const std::string& src,const std::string& key,const std::string& dest){put_ref(dest,as<Record>(src).at(key));}
     template<class F> static void tiles(size_t n,LanePool& lanes,F&& f){
         size_t count=(n+4095)/4096;std::vector<std::exception_ptr> errors(count);
         lanes.run(count,[&](size_t t){try{for(size_t i=t*4096;i<std::min(n,(t+1)*4096);++i)f(i);}catch(...){errors[t]=std::current_exception();}});

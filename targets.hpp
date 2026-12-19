@@ -18,7 +18,6 @@ class Targets {
     static void reject(Bytes& b){b.insert(b.end(),{0x45,0x04,0x40});constant(b,-1);b.insert(b.end(),{0x0f,0x0b});}
 public:
     static Bytes cpp(const Engine& e){
-        if(e.intrinsics)throw std::runtime_error("offline typed intrinsics unsupported");
         std::ostringstream o;
         o<<R"EXA(#include <array>
 #include <cstdint>
@@ -27,12 +26,50 @@ public:
 #include <vector>
 #include <stdexcept>
 #include <cctype>
+#include <cmath>
+#include <limits>
+#include <sstream>
+#include <iomanip>
 using Id=uint32_t; constexpr Id NONE=UINT32_MAX;
 struct N{std::string tag;std::vector<Id> c;};
 std::vector<N> nodes;
 Id make(std::string tag,std::initializer_list<Id> args){if(nodes.size()>=1000000)throw std::runtime_error("node budget");nodes.push_back({tag,args});return Id(nodes.size()-1);}
 bool test(Id id,const std::string& tag,size_t n){return nodes.at(id).tag==tag&&nodes.at(id).c.size()==n;}
 bool eq(Id a,Id b,unsigned d=0){if(d>512)throw std::runtime_error("depth");if(a==b)return true;auto& x=nodes[a];auto& y=nodes[b];if(x.tag!=y.tag||x.c.size()!=y.c.size())return false;for(size_t i=0;i<x.c.size();++i)if(!eq(x.c[i],y.c[i],d+1))return false;return true;}
+)EXA";
+        if(e.intrinsics)o<<R"EXA(
+Id compute(Id root){
+ auto n=nodes[root];if(n.tag!="Compute"||n.c.size()!=3)return NONE;
+ auto op=nodes[n.c[0]].tag;auto x=nodes[n.c[1]],y=nodes[n.c[2]];
+ auto scalar=[](const N& t){return t.tag=="Int"||t.tag=="Float"||t.tag=="Bool"||t.tag.rfind("I64.",0)==0||t.tag.rfind("F64.",0)==0||t.tag.rfind("B1.",0)==0;};
+ if(!scalar(x)||!scalar(y))return NONE;
+ bool packed=x.tag.find('.')!=std::string::npos;
+ std::string type=packed?x.tag.substr(0,x.tag.find('.')):x.tag,other=packed?y.tag.substr(0,y.tag.find('.')):y.tag;
+ if(type!=other||(!packed&&(x.c.size()!=1||y.c.size()!=1)))throw std::runtime_error("typed operand mismatch");
+ auto a=packed?x.tag.substr(x.tag.find('.')+1):nodes[x.c[0]].tag,b=packed?y.tag.substr(y.tag.find('.')+1):nodes[y.c[0]].tag;
+ auto value=[&](std::string t,std::string v){return packed?make(t+"."+v,{}):make(t,{make(v,{})});};
+ auto boolean=[&](bool v){return value(packed?"B1":"Bool",v?"true":"false");};
+ if(type=="I64"||type=="Int"){
+  size_t u=0,v=0;int64_t i=std::stoll(a,&u),j=std::stoll(b,&v);if(u!=a.size()||v!=b.size())throw std::runtime_error("integer literal");
+  if(op=="eq")return boolean(i==j);if(op=="lt")return boolean(i<j);
+  using L=std::numeric_limits<int64_t>;int64_t z=0;
+  if(op=="add"){if((j>0&&i>L::max()-j)||(j<0&&i<L::min()-j))throw std::runtime_error("overflow");z=i+j;}
+  else if(op=="sub"){if((j<0&&i>L::max()+j)||(j>0&&i<L::min()+j))throw std::runtime_error("overflow");z=i-j;}
+  else if(op=="mul"){if(i>0?(j>0?i>L::max()/j:j<L::min()/i):i<0?(j>0?i<L::min()/j:j<0&&i<L::max()/j):false)throw std::runtime_error("overflow");z=i*j;}
+  else if(op=="div"){if(!j||(i==L::min()&&j==-1))throw std::runtime_error("division");z=i/j;}else throw std::runtime_error("operation");
+  return value(type,std::to_string(z));
+ }
+ if(type=="F64"||type=="Float"){
+  size_t u=0,v=0;double i=std::stod(a,&u),j=std::stod(b,&v);if(u!=a.size()||v!=b.size()||!std::isfinite(i)||!std::isfinite(j))throw std::runtime_error("float literal");
+  if(op=="eq")return boolean(i==j);if(op=="lt")return boolean(i<j);
+  double z;if(op=="add")z=i+j;else if(op=="sub")z=i-j;else if(op=="mul")z=i*j;else if(op=="div")z=i/j;else throw std::runtime_error("operation");
+  if(!std::isfinite(z))throw std::runtime_error("nonfinite");std::ostringstream o;o<<std::setprecision(std::numeric_limits<double>::max_digits10)<<z;return value(type,o.str());
+ }
+ if((a!="true"&&a!="false")||(b!="true"&&b!="false"))throw std::runtime_error("boolean literal");
+ bool i=a=="true",j=b=="true";
+ if(op=="eq")return boolean(i==j);if(op=="and")return boolean(i&&j);if(op=="or")return boolean(i||j);if(op=="xor")return boolean(i!=j);
+ throw std::runtime_error("operation");
+}
 )EXA";
         for(size_t i=0;i<e.code.size();++i){
             auto& c=e.code[i];o<<"Id r"<<i<<"(Id root){std::array<Id,"<<c.next_reg<<"> r{};r[0]=root;\n";
@@ -52,10 +89,10 @@ bool eq(Id a,Id b,unsigned d=0){if(d>512)throw std::runtime_error("depth");if(a=
         }
         o<<"Id rewrite(Id root){Id n=NONE;(void)root;";
         for(size_t i=0;i<e.code.size();++i)o<<"if((n=r"<<i<<"(root))!=NONE)return n;";
-        o<<"return n;}\n";
+        o<<(e.intrinsics?"return compute(root);}\n":"return n;}\n");
         o<<R"EXA(Id step(Id root,unsigned depth=0){if(depth>512)throw std::runtime_error("depth");Id n=rewrite(root);if(n!=NONE)return n;N copy=nodes[root];for(size_t i=0;i<copy.c.size();++i){n=step(copy.c[i],depth+1);if(n!=NONE){copy.c[i]=n;if(nodes.size()>=1000000)throw std::runtime_error("node budget");nodes.push_back(copy);return Id(nodes.size()-1);}}return NONE;}
 void ws(const std::string& s,size_t& i){while(i<s.size()&&std::isspace(static_cast<unsigned char>(s[i])))++i;}
-Id parse(const std::string& s,size_t& i,size_t d=0){if(d>64)throw std::runtime_error("depth");ws(s,i);size_t start=i;while(i<s.size()&&(std::isalnum(static_cast<unsigned char>(s[i]))||s[i]=='_'||s[i]=='.'||s[i]=='-'))++i;if(start==i)throw std::runtime_error("expected tag");N n{s.substr(start,i-start),{}};ws(s,i);if(i<s.size()&&s[i]=='('){++i;ws(s,i);if(i<s.size()&&s[i]!=')')for(;;){if(n.c.size()==4)throw std::runtime_error("arity");n.c.push_back(parse(s,i,d+1));ws(s,i);if(i==s.size()||s[i]!=',')break;++i;}if(i==s.size()||s[i++]!=')')throw std::runtime_error("expected )");}if(nodes.size()>=1000000)throw std::runtime_error("node budget");nodes.push_back(n);return Id(nodes.size()-1);}
+Id parse(const std::string& s,size_t& i,size_t d=0){if(d>64)throw std::runtime_error("depth");ws(s,i);size_t start=i;while(i<s.size()&&(std::isalnum(static_cast<unsigned char>(s[i]))||s[i]=='_'||s[i]=='.'||s[i]=='-'||s[i]=='+'))++i;if(start==i)throw std::runtime_error("expected tag");N n{s.substr(start,i-start),{}};ws(s,i);if(i<s.size()&&s[i]=='('){++i;ws(s,i);if(i<s.size()&&s[i]!=')')for(;;){if(n.c.size()==4)throw std::runtime_error("arity");n.c.push_back(parse(s,i,d+1));ws(s,i);if(i==s.size()||s[i]!=',')break;++i;}if(i==s.size()||s[i++]!=')')throw std::runtime_error("expected )");}if(nodes.size()>=1000000)throw std::runtime_error("node budget");nodes.push_back(n);return Id(nodes.size()-1);}
 std::string show(Id id,unsigned d=0){if(d>512)throw std::runtime_error("depth");auto& n=nodes[id];std::string s=n.tag;if(!n.c.empty()){s+='(';for(size_t i=0;i<n.c.size();++i){if(i)s+=", ";s+=show(n.c[i],d+1);}s+=')';}return s;}
 int main(int argc,char** argv){try{if(argc!=2)throw std::runtime_error("usage: program TERM");std::string s=argv[1];size_t i=0;Id root=parse(s,i);ws(s,i);if(i!=s.size())throw std::runtime_error("trailing input");for(size_t turns=0;turns<1000;++turns){Id n=step(root);if(n==NONE){std::cout<<show(root)<<'\n';return 0;}root=n;}throw std::runtime_error("rewrite budget exhausted");}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
 )EXA";
@@ -64,7 +101,6 @@ int main(int argc,char** argv){try{if(argc!=2)throw std::runtime_error("usage: p
     // A true wasm32 module: rules execute compiled register instructions,
     // calling the host's immutable-arena ABI. No EXA bytecode interpreter.
     static Bytes wasm(const Engine& e){
-        if(e.intrinsics)throw std::runtime_error("offline typed intrinsics unsupported");
         if(e.code.size()>1000)throw std::runtime_error("wasm rule budget");
         Bytes out{0,97,115,109,1,0,0,0},b;
         uleb(b,5);for(unsigned n:{3u,2u,2u,6u,1u}){b.push_back(0x60);uleb(b,n);for(unsigned j=0;j<n;++j)b.push_back(0x7f);b.insert(b.end(),{1,0x7f});}section(out,1,b);
@@ -94,6 +130,7 @@ int main(int argc,char** argv){try{if(argc!=2)throw std::runtime_error("usage: p
         for(size_t i=0;i<e.code.size();++i){local(w,0x20,0);call(w,static_cast<uint32_t>(i+4));local(w,0x22,1);constant(w,-1);w.insert(w.end(),{0x47,0x04,0x40});local(w,0x20,1);w.insert(w.end(),{0x0f,0x0b});}
         constant(w,-1);body(w);section(out,10,b);
         b.clear();name(b,"exa.symbols");uleb(b,static_cast<uint32_t>(e.a.labels.size()));for(auto& n:e.a.labels)name(b,n);section(out,0,b);
+        if(e.intrinsics){b.clear();name(b,"exa.typed");section(out,0,b);}
         if(out.size()>1000000)throw std::runtime_error("wasm image budget");
         return out;
     }

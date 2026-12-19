@@ -25,3 +25,21 @@ async function exaGPUField(device, shader, lhs, rhs) {
     }finally{for(const b of buffers)b.destroy();}
 }
 if(typeof module!=="undefined")module.exports=exaGPUField;
+
+// Actual structural one-pass dispatch; caller supplies exported immutable
+// arena and root handles. Status 2 requires a CPU fallback.
+async function exaGPURules(device, shader, nodes, roots, stride) {
+    if (!(nodes instanceof Uint32Array)||!(roots instanceof Uint32Array)||nodes.length%5||stride<8||!roots.length||roots.length*stride>10000000) throw Error("rule batch shape");
+    const buffers=[], make=(size,usage)=>{const b=device.createBuffer({size,usage});buffers.push(b);return b;};
+    try {
+        const n=make(nodes.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),r=make(roots.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);
+        const bytes=roots.length*stride*4,out=make(bytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),read=make(bytes,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
+        device.queue.writeBuffer(n,0,nodes);device.queue.writeBuffer(r,0,roots);
+        const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module:device.createShaderModule({code:shader}),entryPoint:"main"}});
+        const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:n}},{binding:1,resource:{buffer:r}},{binding:2,resource:{buffer:out}}]});
+        const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(Math.ceil(roots.length/64));pass.end();
+        encoder.copyBufferToBuffer(out,0,read,0,bytes);device.queue.submit([encoder.finish()]);await read.mapAsync(GPUMapMode.READ);
+        const data=new Uint32Array(read.getMappedRange().slice(0));read.unmap();return data;
+    } finally {for(const b of buffers)b.destroy();}
+}
+if(typeof module!=="undefined")module.exports.rules=exaGPURules;

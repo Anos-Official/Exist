@@ -1,0 +1,50 @@
+PASS: --run examples.exa
+PASS: --run scheduler.exa
+PASS: --run concurrency.exa
+PASS: --run parallel.exa
+PASS: --run batch.exa
+PASS: --run adaptive.exa
+PASS: --run feature09.exa
+PASS: --run feature091.exa
+PASS: --native examples.exa
+PASS: --native scheduler.exa
+PASS: --native concurrency.exa
+PASS: --native parallel.exa
+PASS: --native batch.exa
+PASS: --native adaptive.exa
+PASS: --native feature09.exa
+PASS: --native feature091.exa
+PASS: --bytecode examples.exa
+PASS: --bytecode scheduler.exa
+PASS: --bytecode concurrency.exa
+PASS: --bytecode parallel.exa
+PASS: --bytecode batch.exa
+PASS: --bytecode adaptive.exa
+PASS: --bytecode feature09.exa
+PASS: --bytecode feature091.exa
+PASS: --interpret examples.exa
+PASS: --interpret scheduler.exa
+PASS: --interpret concurrency.exa
+PASS: --interpret parallel.exa
+PASS: --interpret batch.exa
+PASS: --interpret adaptive.exa
+PASS: --interpret feature09.exa
+PASS: --interpret feature091.exa
+PASS: module export and private-symbol rejection
+PASS: cyclic import rejection
+PASS: offline target generation
+PASS: offline target write requires capability
+PASS: standalone native AOT/WebAssembly match structural interpreter
+PASS: dynamic C ABI and async file round trip
+PASS: capability-gated asynchronous TCP round trip
+PASS: feature092 --run
+PASS: feature092 --native
+PASS: feature092 --bytecode
+PASS: feature092 --interpret
+PASS: typed C++/WASM offline execution matches reference
+PASS: isolated rule-image sandbox does not install rules globally
+PASS: clock and asynchronous host-result tape round trip
+PASS: structural GPU shader and arena export
+PASS: isolated foreign WASM scalar adapter
+PASS: foreign WASM adapter deadline terminates loop
+PASS: x64 emitted machine-code disassembly

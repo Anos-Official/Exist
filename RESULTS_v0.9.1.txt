@@ -1,0 +1,366 @@
+EXA 0.9.1 verification — Linux x86-64
+g++ (Debian 14.2.0-19) 14.2.0
+Release: g++ -std=c++17 -O3 -pthread -Wall -Wextra -Wpedantic main.cpp -ldl -o exa
+Native-enabled --test: 208 PASS lines; exit 0, no compiler warnings.
+Portable ASan/UBSan: 200 PASS lines; exit 0, no diagnostics; native generation and leak detection disabled.
+Integration: 39 PASS lines, including 32 CLI examples across 4 modes, native AOT, actual WASM execution, native shared adapter and real TCP loopback.
+GPU shader emission and JS syntax checked. GPU execution, ARM64, and Windows/MSVC not executed.
+Full historical benchmark suite completed; timings host-specific, not performance claims.
+
+PASS: structural addition (2 + 1 = 3)
+PASS: repeated variables enforce equality
+PASS: reject unbound replacement variable
+PASS: atomic network-to-storage exchange and failed-match no-op
+Turing machine: binary increment of 1011
+  Machine(Carry, Cons(1, Cons(0, Cons(1, Nil))), 1, Nil)
+  Machine(Carry, Cons(0, Cons(1, Nil)), 1, Cons(0, Nil))
+  Machine(Carry, Cons(1, Nil), 0, Cons(0, Cons(0, Nil)))
+  Machine(Halt, Cons(1, Nil), 1, Cons(0, Cons(0, Nil)))
+PASS: Turing tape 1011 -> 1100
+PASS: Turing tape extends left (1 -> 10)
+PASS: Turing tape extends right
+PASS: Turing move right onto existing cell
+PASS: nonterminating rule stopped by budget
+PASS: 2,000 adaptive/native/bytecode/interpreted differential cases
+PASS: hot rules executed generated x64 machine code
+PASS: compiled repeated variable compares structural equality
+PASS: indexed dispatch preserves wildcard priority
+PASS: shape cache retains deep pattern checks
+PASS: shape cache invalidated when rules are added
+PASS: adaptive shape dispatch proves constant result without running rule
+PASS: adaptive dispatch preserves priority after wildcard registration
+PASS: nested reduction backend equivalence
+PASS: new rules indexed after execution
+PASS: focused two-slot commit, isolation and no-match
+PASS: invalid two-slot replacement leaves both unchanged
+PASS: collector preserves reachable shared state
+PASS: arena reuses reclaimed node slots
+PASS: collector marks shared descendants once
+PASS: native projected rewrite survives GC and arena changes
+PASS: projected no-match preserves rule order
+PASS: projection avoids input and output wrapper allocation
+PASS: native rule-group dispatch preserves source ordering
+PASS: native group invalidates when rules are added
+PASS: projection materializes root for wildcard fallback
+PASS: projection rejects incompatible result shape
+PASS: native wildcard rule preserves root capture
+PASS: hot immutable records reuse identical allocations
+PASS: hot record cache invalidates on reclamation
+PASS: fusion preserves observable single-step transitions
+PASS: fused chain retains logical step budget
+PASS: fused plans invalidated by new rules
+PASS: fusion rejects cyclic chains
+PASS: frontier parks unmatched continuations without polling
+PASS: unrelated slot publication does not wake coroutine
+PASS: slot publication resumes conditional atomic transaction
+PASS: multi-slot publication deduplicates wakes and exposes full commit
+PASS: explicit wait ignores its own atomic publication
+PASS: identical structural publication does not wake waiters
+PASS: explicit wait resumes on later change
+PASS: unrelated rule registration leaves unmatched task parked
+PASS: rule epoch wakes unmatched but not explicit wait tasks
+PASS: manual wake retries a parked continuation
+PASS: logical timer suspends continuation at specified tick
+PASS: idle scheduler jumps to next timer without polling
+PASS: cancel removes sleeping task and ignores stale timer
+PASS: forgotten names reusable without reusing queued task IDs
+PASS: equal logical timer deadlines
+PASS: equal timers resume in FIFO registration order
+PASS: zero delay yields without sleeping
+PASS: FIFO yield gives each ready coroutine one atomic turn
+PASS: round-robin coroutine order deterministic
+PASS: invalid directive faults one task without publishing slot changes
+PASS: fork produces independently scheduled continuation
+PASS: GC retains suspended compound continuation
+PASS: GC retains completed coroutine result
+PASS: bounded pump yields control even for infinite coroutine
+PASS: scheduled turns execute generated grouped native code
+PASS: frontier scheduler scan/indexed and backend equivalence
+PASS: Strand four real worker lanes prepare one wave
+PASS: Strand staged output remapping
+PASS: Strand faults and unmatched continuations isolated
+PASS: Strand roots survive collection
+PASS: Strand serial and parallel agree through conflicts, timers, fork, GC and pump budgets
+PASS: Strand wildcard uses ordered serial fallback
+PASS: Depth follows first matching branch and repeated variables
+PASS: Depth tests root first
+PASS: Depth visit and level limits
+PASS: Depth exhausted distinct from limits
+PASS: Depth failed edit leaves slot unchanged
+PASS: Depth edits only selected occurrence and wakes dependent coroutine
+PASS: Depth rejects unbound replacement
+PASS: Depth rule-generated branches backtrack after dead end
+PASS: Depth cyclic expansion bounded
+PASS: native Strand chunks preserve nested private allocations and source order
+PASS: parallel native compilation emits and executes multiple priority chunks
+PASS: native Strand code invalidates after rule registration and GC
+PASS: wide Strand batches amortize handoffs without exceeding pump budget
+PASS: parallel Depth preserves exact DFS order, visit budget and level limits
+PASS: parallel Depth earliest branch wins
+PASS: parallel Depth edit publishes only earliest matching occurrence
+PASS: parallel generative Depth materializes winner and ignores later malformed branch
+PASS: parallel Depth propagates errors in logically visited branches
+PASS: parallel Depth cannot spend speculative later branch budget
+PASS: parallel Depth splits after unary prefix
+PASS: batch ordered independent root rewriting and source preservation
+PASS: batch deduplication preserves occurrence and match counts
+PASS: batch roots survive Frontier collection
+PASS: empty batch is valid
+PASS: batch plan invalidates and preserves wildcard priority
+PASS: batch ordered independent root rewriting and source preservation
+PASS: batch deduplication preserves occurrence and match counts
+PASS: batch roots survive Frontier collection
+PASS: empty batch is valid
+PASS: batch plan invalidates and preserves wildcard priority
+PASS: batch ordered independent root rewriting and source preservation
+PASS: batch deduplication preserves occurrence and match counts
+PASS: batch executes generated native materialized group
+PASS: batch roots survive Frontier collection
+PASS: empty batch is valid
+PASS: batch plan invalidates and preserves wildcard priority
+PASS: batch fault in later block leaves destination unchanged
+PASS: batch multi-block tiles preserve order and local handle isolation
+PASS: batch native chunks and result-register capture
+PASS: batch compiled plans reused across calls
+PASS: batch shape cache overflow falls back to ordered indexed matching
+PASS: adaptive lane subsets execute each job exactly once
+PASS: adaptive policy exploits measured cheapest permitted strategy
+PASS: adaptive policy respects updated execution constraints
+PASS: adaptive profiles invalidate on rule changes
+PASS: adaptive scalar proves capture result without executing rule
+PASS: adaptive cold scalar agrees
+PASS: adaptive cold scalar agrees
+PASS: adaptive cold scalar agrees
+PASS: adaptive cold interpretation promotes to bytecode
+PASS: adaptive hot scalar preserves ordered structural results
+PASS: adaptive hot scalar promotes to generated code
+PASS: adaptive normalization selects safe fusion
+PASS: adaptive fusion keeps logical step budget
+PASS: adaptive Strand avoids tiny synchronization barrier
+PASS: adaptive Strand parallelizes costly independent FIFO turns
+PASS: adaptive Strand records actual execution cost
+PASS: adaptive Depth avoids parallelism for small tree
+PASS: adaptive Depth learns serial and parallel costs without changing visits
+PASS: adaptive batch chooses after exact-handle deduplication
+PASS: adaptive batch explores real executions and preserves outputs
+PASS: adaptive batch selects native parallel execution
+PASS: adaptive batch observes new rules and invalidates policy
+PASS: guarded compound trace compiled from variable-dependent chain
+PASS: trace preserves compound rewrite semantics
+PASS: compound trace executes generated machine code
+PASS: trace guard failure falls back
+PASS: trace retains logical rewrite budget
+PASS: trace invalidates after rule registration
+PASS: wildcard disables unsafe trace compilation
+PASS: versioned branch commits more than three slots atomically
+PASS: branch conflict rejects complete stale read set
+PASS: structural interning uses checked content equality
+PASS: minor collection protects aged roots and reclaims unreachable young nodes
+PASS: major collection reclaims unpinned aged nodes
+PASS: arena memory budget enforced
+PASS: Flow automatically batches independent dependencies and skips unused nodes
+PASS: Flow cache roots survive collection
+PASS: Flow dependency changes propagate incrementally
+PASS: ordered Fold preserves left-to-right reduction
+PASS: Flow rejects unresolved dependencies and cycles by construction
+PASS: Depth session yields at logical visit budget
+PASS: resumable DFS and BFS preserve distinct order
+PASS: search continuation and next goal survive GC
+PASS: search structural deduplication detects cycles
+PASS: priority search checks ranked root
+PASS: priority search uses deterministic weighted branch order
+PASS: search invalidates on rule revision
+PASS: typed checked integer operations
+PASS: typed floating operations
+PASS: typed strings and booleans
+PASS: immutable record snapshots share native values
+PASS: parallel Field map preserves copy-on-write snapshots
+PASS: Field zip and rectangular region extraction
+PASS: Field neighborhood stencil handles boundaries
+PASS: Field failure leaves destination unchanged
+PASS: bounded channel applies backpressure
+PASS: channel FIFO roots survive collection
+PASS: Pulse publishes repeated payloads as distinct events
+PASS: priority scheduler honors explicit priority
+PASS: task group cancellation and completion
+PASS: deterministic rewrite journal replays after collection
+PASS: rule analyzer detects exact shadowed pattern
+PASS: file adapter requires host capability
+PASS: capability-gated binary file round trip
+PASS: file capability rejects parent traversal
+PASS: portable rule image round trip across symbol layouts
+PASS: malformed rule image rejected before registration
+PASS: registered C ABI buffer adapter executes checked host call
+PASS: unregistered host adapter denied
+PASS: checked Field matrix multiplication
+PASS: Field convolution handles zero padding
+PASS: guarded trace compiles nested leftmost rewrite
+PASS: bounded loop trace unrolls without assuming termination
+PASS: loop trace obeys logical budget
+PASS: multi-rule trace chooses observed branch
+PASS: trace deoptimizes for earlier priority match
+PASS: parallel resumable BFS preserves serial winner and visits
+PASS: parallel BFS continuation preserves second match
+PASS: parallel generated BFS imports ordered private expansions
+PASS: coroutine join suspends until target completes
+PASS: coroutine join propagates target result
+PASS: joining already completed target resumes immediately
+PASS: speculative Strand overlap validates versions and retries stale jobs
+PASS: speculative retries preserve serial update semantics
+PASS: tiled SIMD float Field map handles vector tail
+PASS: float Field zip supports two vector inputs
+PASS: nonfinite SIMD result rolls back destination
+PASS: typed structural arithmetic participates in normal reduction
+PASS: typed rules retain batch semantics
+PASS: channel send allocation failure leaves queue unchanged
+PASS: channel receive allocation failure leaves queue unchanged
+PASS: async host callback returns buffer
+PASS: network requires explicit loopback capability
+PASS: atomic publication journal replays ordered versions across GC
+PASS: disassembler describes repeated-variable tests
+PASS: wide coroutine atomically rotates four slots
+PASS: wide transaction rejects malformed output before publication
+PASS: compiled kernel agrees for all 8 inputs
+
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms
+Input and root construction excluded; rule load/compile: 4.778 us; specialization setup: 1.499 us
+Checksum: 625990; node size: 20 bytes; arena nodes: 10
+        EXA interpreted median=50.075 min=49.170 max=57.288
+           EXA bytecode median=41.517 min=40.894 max=42.636
+         EXA native JIT median=47.904 min=47.737 max=48.124
+  EXA adaptive dispatch median=29.736 min=28.767 max=30.130
+        EXA specialized median=0.337 min=0.328 max=0.645
+       Native C++ logic median=0.191 min=0.185 max=0.249
+         Native C++ LUT median=0.429 min=0.417 max=0.508
+Native generated functions: 8; code bytes: 1736; native calls: 7999496; proven constant hits: 8000008
+
+Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms
+Same push/pop sequence and rolling checksum; term construction, adaptive compilation and periodic GC included.
+Checksum: 12992634988944284953
+   EXA interpreted + GC median=13.467 min=13.203 max=14.004
+    setup median=19.159 us; arena slots=2626; live=1700; slot storage=52520 bytes
+      EXA bytecode + GC median=9.288 min=9.180 max=9.687
+    setup median=24.465 us; arena slots=2626; live=1700; slot storage=52520 bytes
+     EXA bytecode no GC median=11.197 min=11.012 max=21.281
+    setup median=19.886 us; arena slots=250011; live=250011; slot storage=5000220 bytes
+        EXA native + GC median=8.714 min=8.522 max=9.380
+    setup median=22.758 us; arena slots=2128; live=1241; slot storage=42560 bytes; native functions=2; code bytes=588; native calls=99874; hot record hits=59482; grouped calls=0
+ EXA projected bytecode median=5.965 min=5.713 max=6.135
+    setup median=22.836 us; arena slots=578; live=356; slot storage=11560 bytes
+   EXA projected native median=3.618 min=3.508 max=3.722
+    setup median=21.461 us; arena slots=379; live=175; slot storage=7580 bytes; native functions=1; code bytes=548; native calls=99937; hot record hits=22618; grouped calls=99937
+       Native C++ stack median=0.435 min=0.396 max=0.492
+    setup median=0.042 us
+
+Chain benchmark: 20000 normalizations of a 32-rule terminating chain, hot cache
+           EXA bytecode median=21.304 min=20.868 max=21.666
+              EXA fused median=0.086 min=0.086 max=0.099
+Logical fused steps: 5120000
+
+Frontier benchmark: 2048 parked continuations, 256 publications (sparse), seven runs, ms
+       Full waiter scan median=3.209 min=3.171 max=3.437
+    setup median=0.984 ms; watcher visits=491648; actual turns=256; wakes=256; checksum=32896
+       Indexed frontier median=0.095 min=0.091 max=0.148
+    setup median=1.197 ms; watcher visits=256; actual turns=256; wakes=256; checksum=32896
+
+Frontier benchmark: 2048 parked continuations, 1 publications (dense), seven runs, ms
+       Full waiter scan median=0.278 min=0.266 max=0.293
+    setup median=0.557 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
+       Indexed frontier median=0.316 min=0.282 max=0.321
+    setup median=0.680 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
+
+Strand benchmark: 128 independent deep structural comparisons; 7 runs, ms, includes worker startup
+            1 worker(s) median=19.175 min=18.830 max=20.047
+    waves=0; checksum=8256
+            2 worker(s) median=9.931 min=9.585 max=12.980
+    waves=4; checksum=8256
+            4 worker(s) median=6.122 min=5.176 max=11.014
+    waves=2; checksum=8256
+
+Native Strand benchmark: 4096 tasks, 128 ordered rules, 7 runs (ms); generation separate from execution
+       Bytecode 2 lanes median=4.491 min=3.720 max=5.163
+    generation median=0.000 ms; native calls=0; checksum=8390656
+       Bytecode 4 lanes median=4.745 min=3.977 max=5.820
+    generation median=0.000 ms; native calls=0; checksum=8390656
+         Native 2 lanes median=2.453 min=2.288 max=3.686
+    generation median=0.078 ms; native calls=32768; checksum=8390656
+         Native 4 lanes median=3.923 min=3.198 max=4.167
+    generation median=0.095 ms; native calls=32768; checksum=8390656
+Native rule generation only: 128 rules, 7 runs (ms)
+              1 lane(s) median=0.057 min=0.053 max=0.064
+              2 lane(s) median=0.049 min=0.046 max=0.078
+              4 lane(s) median=0.068 min=0.065 max=0.077
+Native rule generation only: 2048 deeper rules, 7 runs (ms)
+              1 lane(s) median=3.587 min=3.390 max=4.762
+              2 lane(s) median=2.273 min=2.172 max=2.709
+              4 lane(s) median=1.760 min=1.607 max=1.918
+
+Parallel Depth benchmark: absent goal, 349525 structural occurrences, 7 runs (ms), pool warmed
+              1 lane(s) median=1.567 min=1.540 max=1.769
+    logical visits=349525; parallel branches=0; speculative visits=0
+              2 lane(s) median=1.252 min=1.185 max=1.802
+    logical visits=349525; parallel branches=4; speculative visits=349524
+              4 lane(s) median=0.809 min=0.797 max=0.960
+    logical visits=349525; parallel branches=4; speculative visits=349524
+
+Generative Depth benchmark: absent goal, 21845 generated states, 7 runs (ms), pool warmed
+              1 lane(s) median=2.563 min=2.490 max=2.599
+              2 lane(s) median=1.146 min=1.071 max=1.218
+              4 lane(s) median=0.642 min=0.570 max=0.760
+
+Batch benchmark: 100000 distinct handles; 64 ordered rules, 7 runs (ms)
+          Scalar native median=46.857 min=46.020 max=47.822
+    warmup median=1.423 ms; unique work=100000; native calls=3250000; checksum=3250000
+  Batch bytecode 1 lane median=26.671 min=26.389 max=27.152
+    warmup median=0.033 ms; unique work=100000; native calls=0; checksum=3250000
+    Batch native 1 lane median=6.080 min=5.980 max=6.388
+    warmup median=0.058 ms; unique work=100000; native calls=250000; checksum=3250000
+   Batch native 2 lanes median=5.272 min=5.012 max=5.551
+    warmup median=0.095 ms; unique work=100000; native calls=250000; checksum=3250000
+   Batch native 4 lanes median=4.223 min=3.820 max=4.748
+    warmup median=0.138 ms; unique work=100000; native calls=250000; checksum=3250000
+
+Batch benchmark: 100000 repeated handles (64 unique); 64 ordered rules, 7 runs (ms)
+          Scalar native median=47.188 min=45.855 max=47.324
+    warmup median=1.419 ms; unique work=100000; native calls=3250000; checksum=3250000
+  Batch bytecode 1 lane median=0.344 min=0.325 max=0.429
+    warmup median=0.018 ms; unique work=64; native calls=0; checksum=3250000
+    Batch native 1 lane median=0.319 min=0.310 max=0.369
+    warmup median=0.031 ms; unique work=64; native calls=160; checksum=3250000
+   Batch native 2 lanes median=0.322 min=0.319 max=0.350
+    warmup median=0.067 ms; unique work=64; native calls=160; checksum=3250000
+   Batch native 4 lanes median=0.316 min=0.313 max=0.370
+    warmup median=0.094 ms; unique work=64; native calls=160; checksum=3250000
+
+Batch benchmark: 100000 distinct handles, single capture-only rule, 7 runs (ms)
+          Scalar native median=2.361 min=2.263 max=2.972
+    Batch native 1 lane median=1.149 min=1.122 max=1.727
+   Batch native 4 lanes median=1.676 min=1.533 max=1.745
+
+Adaptive batch benchmark: 100000 distinct handles; 64 rules, 16 learning rounds + 7 timed rounds (ms)
+  Forced native 4 lanes median=4.330 min=4.116 max=7.100
+               Adaptive median=3.846 min=3.758 max=4.088
+adaptive observations=23 explorations=6 invalidations=0
+  batch last=native4 bytecode=2 native=1 bytecode2=1 bytecode4=1 native2=1 native4=17
+
+Adaptive light batch: 100000 distinct capture-only inputs; 16 learning + 7 timed rounds (ms)
+  Forced native 4 lanes median=1.529 min=1.483 max=1.618
+               Adaptive median=1.132 min=1.103 max=1.194
+adaptive observations=23 explorations=6 invalidations=0
+  batch last=native bytecode=2 native=16 bytecode2=2 bytecode4=1 native2=1 native4=1
+
+Adaptive Strand: 512 two-item cheap waves, 7 runs (ms)
+  Forced native 4 lanes median=16.460 min=13.201 max=23.153
+    parallel barriers=512
+               Adaptive median=0.111 min=0.095 max=0.130
+    parallel barriers=0
+
+Adaptive Depth: 512 small searches (3 visits each), 7 runs (ms)
+  Forced native 4 lanes median=20.758 min=19.889 max=21.177
+    parallel splits=512
+               Adaptive median=0.030 min=0.030 max=0.046
+    parallel splits=0
+
+Adaptive scalar: 100000 capture-only rewrites, 7 runs (ms)
+          Forced native median=2.150 min=2.145 max=2.314
+               Adaptive median=1.716 min=1.608 max=1.739

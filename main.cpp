@@ -42,6 +42,7 @@
 #include <dlfcn.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <unistd.h>
 #endif
 using Id=uint32_t; using Sym=uint32_t;
@@ -62,10 +63,33 @@ struct Arena {
     std::unordered_map<std::string,Sym> names;
     std::vector<std::string> labels;
     std::unordered_map<Sym,Id> atoms;
-    Sym symbol(const std::string& name) {
-        if(auto i=names.find(name);i!=names.end()) return i->second;
+    // Unboxed leaves use the existing 16-byte payload area (arity zero).
+    // A canonical distinct tag preserves matching and JIT equality semantics.
+    std::unordered_map<Sym,uint64_t> scalar_bits;
+    static std::string scalar_label(const std::string& text,uint64_t& bits){
+        if(text.rfind("I64.",0)==0){
+            size_t used=0;auto tail=text.substr(4);int64_t n=std::stoll(tail,&used);
+            if(used!=tail.size())throw std::runtime_error("invalid I64 literal");
+            std::memcpy(&bits,&n,8);return "I64."+std::to_string(n);
+        }
+        if(text.rfind("F64.",0)==0){
+            size_t used=0;auto tail=text.substr(4);double n=std::stod(tail,&used);
+            if(used!=tail.size()||!std::isfinite(n))throw std::runtime_error("invalid F64 literal");
+            if(n==0)n=0;
+            std::memcpy(&bits,&n,8);
+            std::ostringstream out;out<<"F64."<<std::setprecision(std::numeric_limits<double>::max_digits10)<<n;return out.str();
+        }
+        if(text=="B1.true"||text=="B1.false"){bits=text=="B1.true";return text;}
+        throw std::runtime_error("invalid scalar literal");
+    }
+    static bool scalar_name(const std::string& text){return text.rfind("I64.",0)==0||text.rfind("F64.",0)==0||text.rfind("B1.",0)==0;}
+
+    Sym symbol(const std::string& original) {
+        if(auto i=names.find(original);i!=names.end()) return i->second;
+        uint64_t bits=0;bool typed=scalar_name(original);std::string name=typed?scalar_label(original,bits):original;
+        if(auto i=names.find(name);i!=names.end())return i->second;
         if(labels.size()>=TAG_FREE) throw std::runtime_error("symbol limit");
-        Sym s=static_cast<Sym>(labels.size()); labels.push_back(name); names.emplace(name,s); return s;
+        Sym s=static_cast<Sym>(labels.size());labels.push_back(name);names.emplace(name,s);if(typed)scalar_bits.emplace(s,bits);return s;
     }
     bool valid(Id id) const {return id<nodes.size() && nodes[id].tag!=TAG_FREE;}
     // Internal validated constructor: bytecode/JIT can supply known valid symbol,
@@ -74,6 +98,10 @@ struct Arena {
         if(!count) if(auto i=atoms.find(s);i!=atoms.end()) return i->second;
         if(live()>=node_limit)throw std::runtime_error("arena node budget exhausted");
         Node n{s,static_cast<uint32_t>(count),{}};
+        if(auto it=scalar_bits.find(s);it!=scalar_bits.end()){
+            if(count)throw std::runtime_error("unboxed scalar cannot have children");
+            n.args[0]=static_cast<uint32_t>(it->second);n.args[1]=static_cast<uint32_t>(it->second>>32);
+        }
         for(size_t i=0;i<count;++i)n.args[i]=args[i];
         Id id;
         if(!free_ids.empty()){id=free_ids.back();free_ids.pop_back();nodes[id]=n;ages[id]=0;}
@@ -199,7 +227,7 @@ struct CompiledRule {
 enum class Backend {Native,Compiled,Interpreted,Adaptive};
 inline std::optional<Id> typed_intrinsic(Arena&,Id);
 struct Engine {
-    Arena& a; Backend backend;bool intrinsics=false;
+    Arena& a; Backend backend;bool intrinsics=false,record_traces=false;
     std::unique_ptr<AdaptivePolicy> adaptive;
     AdaptivePolicy& policy(){if(!adaptive)adaptive=std::make_unique<AdaptivePolicy>();return *adaptive;}
     bool automatic()const{return backend==Backend::Adaptive;}
@@ -215,6 +243,7 @@ struct Engine {
     std::unordered_map<Id,AtomPlan> atom_plans;
     struct TraceEntry{size_t visits=0;std::unique_ptr<TracePlan> plan;};
     std::unordered_map<uint32_t,TraceEntry> traces;
+    std::unordered_map<std::string,TraceEntry> observed_traces;size_t observed_hits=0;
     size_t trace_compiled=0,trace_hits=0,trace_steps=0,trace_native_calls=0;
     std::vector<Rule> rules;
     std::vector<CompiledRule> code;
@@ -247,7 +276,7 @@ struct Engine {
         unsigned bound=0; auto inspect=[&](auto&& self,const Expr& e,bool lhs,unsigned depth)->void {
             if(depth>64)throw std::runtime_error("rule depth budget exhausted");
             if(e.var>=0){if(e.var>=16||!e.args.empty())throw std::runtime_error("invalid variable");unsigned bit=1u<<e.var;if(lhs)bound|=bit;else if(!(bound&bit))throw std::runtime_error("unbound RHS variable");}
-            else{if(e.tag>=a.labels.size()||e.args.size()>4)throw std::runtime_error("invalid expression");for(auto& c:e.args)self(self,c,lhs,depth+1);}
+            else{if(e.tag>=a.labels.size()||e.args.size()>4||(a.scalar_bits.count(e.tag)&&!e.args.empty()))throw std::runtime_error("invalid expression");for(auto& c:e.args)self(self,c,lhs,depth+1);}
         };inspect(inspect,before,true,0);inspect(inspect,after,false,0);
         Rule rule{std::move(before),std::move(after)};
         auto compiled=CompiledRule::compile(a,rule);
@@ -257,7 +286,7 @@ struct Engine {
             auto k=key(rule.before.tag,rule.before.args.size());auto& bucket=index[k];bucket.push_back(id);
             if(k<20480){if(fast_index.size()<=k)fast_index.resize(k+1,nullptr);fast_index[k]=&bucket;}
         }
-        rules.push_back(std::move(rule));code.push_back(std::move(compiled));material_hot.emplace_back();project_hot.emplace_back();atom_plans.clear();traces.clear();
+        rules.push_back(std::move(rule));code.push_back(std::move(compiled));material_hot.emplace_back();project_hot.emplace_back();atom_plans.clear();traces.clear();observed_traces.clear();
         for(auto& entry:cache)entry.valid=false;
         for(auto& group:groups)group=HotGroup{};
         if(adaptive)adaptive->invalidate();
@@ -526,9 +555,48 @@ struct Engine {
         if(plan.native){scratch[0]=root;++trace_native_calls;Id out=call_native(*plan.native);if(out==NONE)return {};return out;}
         return plan.code.execute(a,root,scratch);
     }
+    std::optional<Expr> exact_expr(Id id,size_t& budget,size_t depth=0){
+        if(!budget||depth>50)return {};
+        --budget;Node n=a.nodes[id];Expr out{-1,n.tag,{}};
+        for(size_t j=0;j<n.arity;++j){auto child=exact_expr(n.args[j],budget,depth+1);if(!child)return {};out.args.push_back(std::move(*child));}
+        return out;
+    }
+    std::string exact_key(const Expr& expr){
+        std::string result;
+        auto append=[&](auto&& self,const Expr& x)->void{uint32_t k=key(x.tag,x.args.size());for(unsigned i=0;i<4;++i)result+=char(k>>(i*8));for(auto& c:x.args)self(self,c);};
+        append(append,expr);return result;
+    }
+    std::optional<std::pair<Id,size_t>> observed(Id root,size_t budget){
+        if(!record_traces||intrinsics||backend==Backend::Interpreted||budget<2)return {};
+        size_t cap=128;auto input=exact_expr(root,cap);if(!input)return {};
+        auto signature=exact_key(*input);
+        if(observed_traces.size()>=128&&!observed_traces.count(signature))return {};
+        auto& cached=observed_traces[signature];
+        if(cached.plan&&cached.plan->steps<budget){
+            auto& plan=*cached.plan;std::optional<Id> result;
+            if(plan.native){scratch[0]=root;Id out=call_native(*plan.native);if(out!=NONE)result=out;}
+            else result=plan.code.execute(a,root,scratch);
+            if(result){++observed_hits;return std::make_pair(*result,plan.steps);}
+        }
+        if(cached.plan||++cached.visits<2)return {};
+        Id current=root;size_t steps=0;
+        for(;steps<std::min<size_t>(16,budget-1);++steps){auto next=step(current);if(!next)break;current=*next;}
+        if(steps>=2){
+            cap=128;if(auto output=exact_expr(current,cap)){
+                try{
+                    auto plan=std::make_unique<TracePlan>();plan->code=CompiledRule::compile(a,{*input,*output});plan->steps=steps;
+                    if(native_enabled&&native_count<MAX_NATIVE&&(automatic()||backend==Backend::Native)){plan->native=NativeProgram::compile(plan->code,false);if(plan->native)++native_count;}
+                    cached.plan=std::move(plan);
+                }catch(const std::exception&){/* retain reference result */}
+            }
+        }
+        if(steps)return std::make_pair(current,steps);
+        return {};
+    }
     Id normalize(Id root,size_t limit=1000){
         if(!a.valid(root))throw std::runtime_error("invalid root");
         for(size_t i=0;i<limit;++i){
+            if(auto trace=observed(root,limit-i)){root=trace->first;i+=trace->second-1;continue;}
             if(backend==Backend::Native||automatic())if(auto plan=atom_plan(root)){
                 if(plan->steps>=limit-i)throw std::runtime_error("rewrite budget exhausted");
                 fused_steps+=plan->steps;if(automatic()&&plan->steps)policy().record(Family::Normalize,Strategy::Fusion);return plan->end;
@@ -610,15 +678,19 @@ struct Slots {
 #include "scheduler.hpp"
 #include "depth.hpp"
 #include "batch.hpp"
+#include "fused_batch.hpp"
 #include "state.hpp"
 #include "flow.hpp"
 #include "search.hpp"
 #include "data.hpp"
 #include "typed.hpp"
+#include "devices.hpp"
 #include "systems.hpp"
 #include "host_async.hpp"
+#include "tape.hpp"
 #include "image.hpp"
 #include "targets.hpp"
+#include "gpu_rules.hpp"
 #include "inspect.hpp"
 void check(bool ok,const char* name){if(!ok)throw std::runtime_error(std::string("FAIL: ")+name);std::cout<<"PASS: "<<name<<'\n';}
 // Compile a Turing transition. The two lists store nearest cells first.
@@ -879,6 +951,7 @@ void chain_benchmark(size_t repeats){
 #include "adaptive_tests.hpp"
 #include "feature09_tests.hpp"
 #include "feature091_tests.hpp"
+#include "feature092_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct ModuleAccess{
     std::map<std::string,std::set<std::string>> exports,hidden;
@@ -897,14 +970,14 @@ struct Parser {
     Parser(Arena& arena,const std::string& input,const std::string& scope={},const ModuleAccess* visibility=nullptr):a(arena),line(input),module(scope),access(visibility){}
     void ws(){while(pos<line.size()&&std::isspace(static_cast<unsigned char>(line[pos])))++pos;}
     bool eat(const std::string& token){ws();if(line.compare(pos,token.size(),token)==0){pos+=token.size();return true;}return false;}
-    std::string name(){ws();size_t start=pos;if(pos+1<line.size()&&line[pos]=='-'&&std::isdigit(static_cast<unsigned char>(line[pos+1])))++pos;while(pos<line.size()&&(std::isalnum(static_cast<unsigned char>(line[pos]))||line[pos]=='_'||line[pos]=='.'))++pos;if(start==pos)throw std::runtime_error("expected symbol");return line.substr(start,pos-start);}
+    std::string name(){ws();size_t start=pos;if(pos+1<line.size()&&line[pos]=='-'&&std::isdigit(static_cast<unsigned char>(line[pos+1])))++pos;while(pos<line.size()&&(std::isalnum(static_cast<unsigned char>(line[pos]))||line[pos]=='_'||line[pos]=='.'||((line[pos]=='-'||line[pos]=='+')&&pos>start&&(line[pos-1]=='.'||line[pos-1]=='e'||line[pos-1]=='E')&&pos+1<line.size()&&std::isdigit(static_cast<unsigned char>(line[pos+1])))))++pos;if(start==pos)throw std::runtime_error("expected symbol");return line.substr(start,pos-start);}
     Expr expr(unsigned depth=0){if(depth>64)throw std::runtime_error("expression too deep");if(eat("$")){auto n=name();auto r=variables.emplace(n,static_cast<int>(variables.size()));return v(r.first->second);}
         Expr x{-1,symbol(),{}};if(eat("(")){if(!eat(")")){do{if(x.args.size()>=4)throw std::runtime_error("arity exceeds four");x.args.push_back(expr(depth+1));}while(eat(","));if(!eat(")"))throw std::runtime_error("expected )");}}return x;}
     Sym symbol(){
         auto text=name();
         static const std::set<std::string> protocol{"Resume","Commit","ResumeTxn","CommitTxn","TxnCons","TxnNil","Yield","Wait","After","Done","Fork","Join","Joined","JoinFailed","World","Expand","Branch","Rank","Pulse","Count","Compute","Int","Float","Bool"};
         if(!module.empty()&&text.find('.')==std::string::npos&&!protocol.count(text)&&!std::isdigit(static_cast<unsigned char>(text.front()))&&text.front()!='-')text=module+"."+text;
-        if(access)access->check(module,text);
+        if(access&&!Arena::scalar_name(text))access->check(module,text);
         return a.symbol(text);
     }
     bool more(){ws();return pos<line.size()&&line[pos]!='#';}
@@ -926,9 +999,9 @@ struct Parser {
     Id ground(const Expr& x){if(x.var>=0)throw std::runtime_error("run requires ground term");std::vector<Id> child;for(const auto& c:x.args)child.push_back(ground(c));return a.make(x.tag,child);}
 };
 #include "commands09.hpp"
-void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::optional<std::filesystem::path> files={},std::optional<uint16_t> port={},const std::vector<std::pair<std::string,std::string>>& adapter_paths={}){
+void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::optional<std::filesystem::path> files={},std::optional<uint16_t> port={},const std::vector<std::pair<std::string,std::string>>& adapter_paths={},const std::string& endpoint="127.0.0.1"){
     std::vector<std::unique_ptr<DynamicAdapter>> adapters;
-    Arena a;Engine e(a,backend);Slots slots{e,{}};Frontier frontier(slots);Batches batches(e);Extensions09 ext(slots,frontier,batches,files,port);
+    Arena a;Engine e(a,backend);Slots slots{e,{}};Frontier frontier(slots);Batches batches(e);Extensions09 ext(slots,frontier,batches,files,port,endpoint);
     for(auto& item:adapter_paths){auto lib=std::make_unique<DynamicAdapter>(item.second);ext.systems.register_adapter(item.first,lib->callback);adapters.push_back(std::move(lib));}
     std::set<std::filesystem::path> loaded,active;ModuleAccess visibility;
     std::function<void(std::filesystem::path)> load=[&](std::filesystem::path source){
@@ -938,8 +1011,8 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
       if(active.size()>=32||loaded.size()>=256)throw std::runtime_error("import budget exhausted");
       active.insert(source);
       std::ifstream in(source);if(!in)throw std::runtime_error("cannot open "+source.string());
-      std::string line,scope;size_t n=0;
-      while(std::getline(in,line)){++n;Parser p(a,line,scope,&visibility);p.ws();if(p.pos==line.size()||line[p.pos]=='#')continue;
+      std::string line,scope;size_t line_number=0;bool autobatch=false;
+      while(std::getline(in,line)){++line_number;Parser p(a,line,scope,&visibility);p.ws();if(p.pos==line.size()||line[p.pos]=='#')continue;
         try{auto command=p.name();if(command=="module"){scope=p.name();p.end();}
         else if(command=="import"){auto file=p.quoted();p.end();load(source.parent_path()/file);}
         else if(command=="export"||command=="private"){
@@ -948,39 +1021,62 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
             do{auto symbol=p.name();if(symbol.find('.')!=std::string::npos)throw std::runtime_error("expected local name");names.insert(symbol);}while(p.eat(","));p.end();
         }
         else if(command=="rule"){
-            auto lhs=p.expr();std::vector<std::pair<int,int>> guards;
+            auto lhs=p.expr();std::vector<std::pair<int,int>> guards;std::vector<std::pair<int,Expr>> constants;
             if(p.eat("when")){
                 do{
                     if(!p.eat("$"))throw std::runtime_error("expected guard variable");
                     auto x=p.name();
-                    if(!p.eat("==")||!p.eat("$"))throw std::runtime_error("expected equality guard");
-                    auto y=p.name();
-                    if(!p.variables.count(x)||!p.variables.count(y))throw std::runtime_error("unbound guard variable");
-                    guards.emplace_back(p.variables.at(x),p.variables.at(y));
+                    if(!p.variables.count(x))throw std::runtime_error("unbound guard variable");
+                    if(p.eat("is")){
+                        auto pattern=p.expr();if(Depth::variables(pattern))throw std::runtime_error("ground guard required");
+                        constants.emplace_back(p.variables.at(x),std::move(pattern));
+                    }else{
+                        if(!p.eat("==")||!p.eat("$"))throw std::runtime_error("expected equality or ground guard");
+                        auto y=p.name();if(!p.variables.count(y))throw std::runtime_error("unbound guard variable");
+                        guards.emplace_back(p.variables.at(x),p.variables.at(y));
+                    }
                 }while(p.eat(","));
             }
             if(!p.eat("=>"))throw std::runtime_error("expected =>");
             auto rhs=p.expr();p.end();
-            if(!guards.empty()){
+            if(!guards.empty()||!constants.empty()){
                 std::array<int,16> parent{};for(int i=0;i<16;++i)parent[i]=i;
                 auto find=[&](int x){while(parent[x]!=x)x=parent[x];return x;};
                 for(auto guard:guards)parent[find(guard.second)]=find(guard.first);
-                auto convert=[&](auto&& self,Expr& x)->void{if(x.var>=0)x.var=find(x.var);else for(auto& c:x.args)self(self,c);};
+                std::map<int,Expr> fixed;
+                for(auto& c:constants){auto id=find(c.first);auto it=fixed.find(id);if(it!=fixed.end()&&!expr_equal(it->second,c.second))throw std::runtime_error("conflicting guards");fixed[id]=c.second;}
+                auto convert=[&](auto&& self,Expr& x)->void{if(x.var>=0){x.var=find(x.var);auto it=fixed.find(x.var);if(it!=fixed.end())x=it->second;}else for(auto& c:x.args)self(self,c);};
                 convert(convert,lhs);convert(convert,rhs);
             }
             e.add(std::move(lhs),std::move(rhs));frontier.rule_added();
         }
         else if(command=="run"||command=="step"){auto expr=p.expr();p.end();auto root=p.ground(expr);auto result=command=="run"?e.normalize(root):e.step(root).value_or(root);std::cout<<a.show(result)<<'\n';}
         else if(command=="slot"){auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto expression=p.expr();p.end();slots.set(name,p.ground(expression));}
+        else if(command=="autobatch"){auto mode=p.name();p.end();if(mode!="on"&&mode!="off")throw std::runtime_error("expected on or off");autobatch=mode=="on";}
+        else if(command=="apply"&&autobatch&&!e.intrinsics&&e.backend!=Backend::Interpreted){
+            auto name=p.name();p.end();std::vector<std::string> names{name};std::vector<Id> roots{slots.get(name)};
+            std::set<std::string> used{name};
+            while(names.size()<64){
+                auto pos=in.tellg();std::string next;
+                if(!std::getline(in,next)){in.clear();in.seekg(pos);break;}
+                bool accepted=false;
+                try{Parser look(a,next,scope,&visibility);if(look.name()=="apply"){auto slot=look.name();look.end();
+                    if(!used.count(slot)&&slots.values.count(slot)){used.insert(slot);names.push_back(slot);roots.push_back(slots.get(slot));accepted=true;}
+                }}catch(const std::exception&){}
+                if(!accepted){in.seekg(pos);break;}
+            }
+            FusedBatch plan(e);plan.plan(roots,1,frontier.pool().lanes);
+            for(size_t j=0;j<names.size();++j){if(j)++line_number;slots.set(names[j],plan.get(j));std::cout<<a.show(slots.get(names[j]))<<'\n';}
+        }
         else if(command=="apply"||command=="reduce"||command=="show"){auto name=p.name();p.end();if(command=="apply")slots.apply(name);else if(command=="reduce")slots.reduce(name);std::cout<<a.show(slots.get(name))<<'\n';}
         else if(command=="exchange"){auto first=p.name(),second=p.name();p.end();std::cout<<(slots.exchange(first,second)?"committed":"no match")<<'\n';}
-        else if(command=="spawn"||command=="thread"||command=="transaction"){
+        else if(command=="spawn"||command=="thread"||command=="transaction"||command=="threadtransaction"){
             auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto expression=p.expr();std::vector<std::string> deps;
             p.ws();if(p.pos<p.line.size()&&p.line[p.pos]!='#'){
                 if(p.name()!="on")throw std::runtime_error("expected on");
                 do{deps.push_back(p.name());}while(p.eat(","));
             }
-            p.end();frontier.spawn(name,p.ground(expression),std::move(deps),command=="thread",command=="transaction");
+            p.end();frontier.spawn(name,p.ground(expression),std::move(deps),command=="thread"||command=="threadtransaction",command=="transaction"||command=="threadtransaction");
         }
         else if(command=="workers"){
             auto value=p.name();size_t used=0;auto count=std::stoull(value,&used);
@@ -1050,7 +1146,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
         else if(command=="pump"){
             p.ws();size_t budget=1000;
             if(p.pos<p.line.size()&&p.line[p.pos]!='#'){auto value=p.name();size_t used=0;auto n=std::stoull(value,&used);if(used!=value.size()||n>1000000)throw std::runtime_error("pump budget must be 0..1000000");budget=static_cast<size_t>(n);}
-            p.end();auto result=frontier.pump(budget);std::cout<<"pump turns="<<result.turns<<" tick="<<result.tick<<" "<<(result.idle?"idle":"pending")<<'\n';
+            p.end();auto result=frontier.pump(budget);ext.tape.verify("pump "+std::to_string(budget),std::to_string(result.turns)+":"+std::to_string(result.tick)+":"+std::to_string(result.idle));std::cout<<"pump turns="<<result.turns<<" tick="<<result.tick<<" "<<(result.idle?"idle":"pending")<<'\n';
         }
         else if(command=="task"||command=="wake"||command=="cancel"||command=="forget"){
             auto name=p.name();p.end();auto id=frontier.lookup(name);
@@ -1065,7 +1161,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
         else if(command=="tasks"){p.end();for(size_t i=0;i<frontier.tasks.size();++i)if(!frontier.tasks[i].name.empty())std::cout<<frontier.describe(i)<<'\n';}
         else if(ext.command(command,p)){}
         else throw std::runtime_error("unknown EXA command");}
-        catch(const std::exception& error){throw std::runtime_error(source.string()+":"+std::to_string(n)+": "+error.what());}
+        catch(const std::exception& error){throw std::runtime_error(source.string()+":"+std::to_string(line_number)+": "+error.what());}
       }
       active.erase(source);loaded.insert(source);
     };load(path);
@@ -1075,18 +1171,19 @@ int main(int argc,char** argv){try{
         std::string mode=argv[1];
         if(mode=="--run"||mode=="--adaptive"||mode=="--native"||mode=="--interpret"||mode=="--bytecode"){
             std::optional<std::filesystem::path> files;
-            std::optional<uint16_t> port;std::vector<std::pair<std::string,std::string>> adapters;
+            std::optional<uint16_t> port;std::string endpoint="127.0.0.1";std::vector<std::pair<std::string,std::string>> adapters;
             for(int i=3;i<argc;){
                 std::string flag=argv[i++];
                 if(flag=="--allow-files"&&i<argc)files=argv[i++];
                 else if(flag=="--allow-loopback"&&i<argc){size_t used=0;std::string v=argv[i++];auto p=std::stoul(v,&used);if(!p||p>65535||used!=v.size())throw std::runtime_error("invalid port");port=static_cast<uint16_t>(p);}
+                else if(flag=="--allow-tcp"&&i+1<argc){endpoint=argv[i++];size_t used=0;std::string v=argv[i++];auto p=std::stoul(v,&used);if(!p||p>65535||used!=v.size())throw std::runtime_error("invalid port");port=static_cast<uint16_t>(p);}
                 else if(flag=="--adapter"&&i+1<argc){std::string name=argv[i++];adapters.emplace_back(name,argv[i++]);}
                 else throw std::runtime_error("invalid capability option");
             }
-            run_file(argv[2],mode=="--native"?Backend::Native:mode=="--bytecode"?Backend::Compiled:mode=="--interpret"?Backend::Interpreted:Backend::Adaptive,files,port,adapters);return 0;
+            run_file(argv[2],mode=="--native"?Backend::Native:mode=="--bytecode"?Backend::Compiled:mode=="--interpret"?Backend::Interpreted:Backend::Adaptive,files,port,adapters,endpoint);return 0;
         }
     }
     if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--adaptive file|--native file|--bytecode file|--interpret file] [--allow-files ROOT] [--allow-loopback PORT] [--adapter NAME PATH]");
-    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();feature092_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
     size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);adaptive_benchmark(n);
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
