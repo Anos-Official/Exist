@@ -112,6 +112,7 @@ public:
         if(input.size()>MAX_ITEMS)throw std::runtime_error("batch item budget exceeded");
         stats={};stats.items=input.size();
         if(input.empty())return {};
+        if(e.intrinsics){std::vector<Id> out;out.reserve(input.size());for(auto id:input){auto result=e.rewrite(id);out.push_back(result.value_or(id));if(result)++stats.matched;}stats.unique=input.size();return out;}
         if(revision!=e.code.size()){groups.clear();native_cache_chunks=native_cache_bytes=0;revision=e.code.size();}
         // Exact ID deduplication: no structural hashing/equality needed, and
         // one dense index supports ordered scattering without a per-item map.

@@ -1,4 +1,6 @@
 # EXA 0.9 — architecture expansion
+ 
+For the follow-up and updated boundaries, see [FEATURES091.md](FEATURES091.md).
 
 This milestone retains the v0.8 controller and adds working versions of the
 following interfaces. It is **not yet a complete feature freeze**. The

@@ -1,0 +1,47 @@
+workers 4
+rule Start($x) => Box(Inner($x))
+rule Inner($x) => End($x)
+tracecompile Start(A)
+run Start(A)
+rule Pair($x,$y) when $x == $y => Same($x)
+rule Pair($x,$y) => Different($x,$y)
+run Pair(A,A)
+run Pair(A,B)
+slot one = Start(A)
+slot two = Start(B)
+auditstart
+applymany one,two
+show one
+show two
+auditverify
+auditstop
+intrinsics on
+run Compute(add,Int(20),Int(22))
+rule Double($x) => Compute(mul,$x,Int(2))
+run Double(Int(21))
+intrinsics off
+floatfield a 100 101 2.5
+floatmap a b mul 2
+floatsum b sum
+datashow sum
+rule Resume(Parent) => Commit(Join(child,Finish))
+rule Resume(Child) => Commit(Done(Result))
+rule Resume(Joined($x,Finish)) => Commit(Done($x))
+spawn parent = Parent
+spawn child = Child
+pump 10
+join parent into result
+show result
+data raw = buffer "abc"
+asynccall reversed reverse raw
+hostwait reversed output
+datashow output
+slot a1 = A
+slot a2 = B
+slot a3 = C
+slot a4 = D
+rule ResumeTxn(Rotate,TxnCons($a,TxnCons($b,TxnCons($c,TxnCons($d,TxnNil))))) => CommitTxn(Done(Okay),TxnCons($b,TxnCons($c,TxnCons($d,TxnCons($a,TxnNil)))))
+transaction rotation = Rotate on a1,a2,a3,a4
+pump 1
+show a1
+show a4

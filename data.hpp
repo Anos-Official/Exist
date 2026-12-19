@@ -1,4 +1,5 @@
 #pragma once
+#include "vectors.hpp"
 // Contiguous typed data lives outside the symbolic arena. Immutable shared
 // values permit cheap snapshots. Explicit bridge imports/exports scalar data.
 class DataBank {
@@ -8,7 +9,7 @@ public:
     struct Value;
     using Ref=std::shared_ptr<const Value>;
     using Record=std::map<std::string,Ref>;
-    struct Value{std::variant<int64_t,double,bool,std::string,Buffer,Field,Record> data;};
+    struct Value{std::variant<int64_t,double,bool,std::string,Buffer,Field,Record,FloatField> data;};
 private:
     std::map<std::string,Ref> values;
     static constexpr size_t MAX=1000000;
@@ -99,6 +100,20 @@ public:
         });set(dest,std::move(out));
     }
     int64_t sum(const std::string& src)const{int64_t out=0;for(auto x:as<Field>(src).cells)out=arithmetic(out,x,"add");return out;}
+    void float_fill(const std::string& name,size_t r,size_t c,double v){
+        if(!r||!c||r>MAX/c||!std::isfinite(v))throw std::runtime_error("invalid float field");
+        set(name,FloatField{r,c,std::vector<double>(r*c,v)});
+    }
+    void float_map(const std::string& src,const std::string& dst,const std::string& op,double scalar,LanePool& lanes,const std::string& right={}){
+        auto& a=as<FloatField>(src);const FloatField* b=right.empty()?nullptr:&as<FloatField>(right);
+        if(b&&(a.rows!=b->rows||a.cols!=b->cols))throw std::runtime_error("float field shape mismatch");
+        FloatField out=a;size_t count=(a.cells.size()+4095)/4096;std::vector<std::exception_ptr> errors(count);
+        lanes.run(count,[&](size_t j){try{size_t i=j*4096;vector_map(a.cells.data()+i,b?b->cells.data()+i:nullptr,out.cells.data()+i,std::min(size_t(4096),a.cells.size()-i),scalar,op);}catch(...){errors[j]=std::current_exception();}});
+        for(auto& err:errors)if(err)std::rethrow_exception(err);
+        set(dst,std::move(out));
+    }
+    double float_sum(const std::string& src)const{double out=0;for(auto x:as<FloatField>(src).cells)out+=x;if(!std::isfinite(out))throw std::runtime_error("nonfinite field sum");return out;}
+    void record_set(const std::string& src,const std::string& key,const std::string& value,const std::string& dest){auto r=as<Record>(src);r.insert_or_assign(key,get(value));set(dest,std::move(r));}
     void record(const std::string& name,const std::vector<std::pair<std::string,std::string>>& fields){Record out;for(auto& x:fields)if(!out.emplace(x.first,get(x.second)).second)throw std::runtime_error("duplicate record field");set(name,std::move(out));}
     void record_get(const std::string& src,const std::string& key,const std::string& dest){values[dest]=as<Record>(src).at(key);}
     template<class F> static void tiles(size_t n,LanePool& lanes,F&& f){
@@ -115,6 +130,7 @@ public:
             else if constexpr(std::is_same_v<T,std::string>)return x;
             else if constexpr(std::is_same_v<T,Buffer>)return "buffer bytes="+std::to_string(x.size());
             else if constexpr(std::is_same_v<T,Field>){std::string out="field "+std::to_string(x.rows)+"x"+std::to_string(x.cols)+" [";for(size_t i=0;i<std::min<size_t>(x.cells.size(),16);++i){if(i)out+=", ";out+=std::to_string(x.cells[i]);}return out+(x.cells.size()>16?", ...]":"]");}
+            else if constexpr(std::is_same_v<T,FloatField>)return "float field "+std::to_string(x.rows)+"x"+std::to_string(x.cols);
             else return "record fields="+std::to_string(x.size());
         },value->data);
     }

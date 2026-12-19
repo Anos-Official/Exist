@@ -18,7 +18,7 @@ class Systems {
         if(it==target.end())throw std::runtime_error("file path must name a file");
         return target;
     }
-    void notify(Channel& c){s.set(c.signal,s.e.a.term("Count",{s.e.a.atom(std::to_string(c.queue.size()))}));}
+    Id count(size_t n){return s.e.a.term("Count",{s.e.a.atom(std::to_string(n))});}
 public:
     explicit Systems(Slots& slots,std::optional<std::filesystem::path> root={}):s(slots){
         if(root){auto path=std::filesystem::canonical(*root);if(!std::filesystem::is_directory(path))throw std::runtime_error("file capability must be directory");file_root=path;}
@@ -26,21 +26,23 @@ public:
     void channel(const std::string& name,size_t capacity,const std::string& signal){
         if(!capacity||capacity>100000||channels.count(name))throw std::runtime_error("invalid channel");
         for(auto& c:channels)if(c.second.signal==signal)throw std::runtime_error("channel signal already used");
-        auto it=channels.emplace(name,Channel{capacity,signal,{}}).first;notify(it->second);
+        auto id=count(0);auto it=channels.emplace(name,Channel{capacity,signal,{}}).first;try{s.set(signal,id);}catch(...){channels.erase(it);throw;}
     }
     bool send(const std::string& name,Id value){
         auto& c=channels.at(name);if(!s.e.a.valid(value))throw std::runtime_error("invalid channel message");
         if(c.queue.size()==c.limit)return false;
-        c.queue.push_back(value);notify(c);return true;
+        auto signal=count(c.queue.size()+1);c.queue.push_back(value);try{s.set(c.signal,signal);}catch(...){c.queue.pop_back();throw;}return true;
     }
     bool recv(const std::string& name,const std::string& dest){
         auto& c=channels.at(name);if(dest==c.signal)throw std::runtime_error("receive destination conflicts with signal");
         if(c.queue.empty())return false;
-        s.set(dest,c.queue.front());c.queue.pop_front();notify(c);return true;
+        auto signal=count(c.queue.size()-1);
+        Id ids[]{c.queue.front(),signal};s.commit_creating({dest,c.signal},ids);
+        c.queue.pop_front();return true;
     }
     void pulse(const std::string& slot,Id value){
         auto& n=pulses[slot];if(n==UINT64_MAX)throw std::runtime_error("pulse counter exhausted");
-        auto id=s.e.a.term("Pulse",{s.e.a.atom(std::to_string(++n)),value});s.set(slot,id);
+        auto id=s.e.a.term("Pulse",{s.e.a.atom(std::to_string(n+1)),value});s.set(slot,id);++n;
     }
     std::vector<Id> roots()const{std::vector<Id> out;for(auto& c:channels)out.insert(out.end(),c.second.queue.begin(),c.second.queue.end());return out;}
     void register_adapter(const std::string& name,exa_buffer_adapter callback){

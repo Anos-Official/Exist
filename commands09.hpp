@@ -1,12 +1,12 @@
 #pragma once
 struct Extensions09 {
     Slots& s;Frontier& f;Batches& b;Engine& e;Arena& a;
-    StateBank state;Flow flow;Searches searches;DataBank data;Systems systems;Journal journal;
-    Extensions09(Slots& slots,Frontier& frontier,Batches& batches,std::optional<std::filesystem::path> root):
-        s(slots),f(frontier),b(batches),e(s.e),a(e.a),state(s),flow(s),searches(e,state),systems(s,root),journal(e){systems.register_adapter("reverse",exa_reverse_buffer);}
+    StateBank state;Flow flow;Searches searches;DataBank data;Systems systems;Journal journal;AsyncHost host;EventJournal events;
+    Extensions09(Slots& slots,Frontier& frontier,Batches& batches,std::optional<std::filesystem::path> root,std::optional<uint16_t> port={}):
+        s(slots),f(frontier),b(batches),e(s.e),a(e.a),state(s),flow(s),searches(e,state),systems(s,root),journal(e),host(systems,port),events(s){systems.register_adapter("reverse",exa_reverse_buffer);}
     std::vector<Id> roots(){
         auto out=b.roots();auto append=[&](std::vector<Id> r){out.insert(out.end(),r.begin(),r.end());};
-        append(state.roots());append(flow.roots());append(searches.roots());append(systems.roots());append(journal.roots());return out;
+        append(state.roots());append(flow.roots());append(searches.roots());append(systems.roots());append(journal.roots());append(events.roots());return out;
     }
     bool command(const std::string& cmd,Parser& p){
         auto ground=[&](){return p.ground(p.expr());};
@@ -37,9 +37,11 @@ struct Extensions09 {
                 else if(opt=="levels")levels=p.number(512);else if(opt=="prune")prune=p.expr();else throw std::runtime_error("unknown search option");}
             p.end();searches.start(name,root,std::move(goal),order,expand,unique,levels,std::move(prune));
         }
-        else if(cmd=="searchpump"){auto name=p.name();auto budget=p.number();p.end();print(searches.pump(name,budget));}
+        else if(cmd=="searchpump"){auto name=p.name();auto budget=p.number();p.end();print(searches.pump(name,budget,&f.pool().lanes));}
         else if(cmd=="searchget"){auto name=p.name();require("into");auto dest=p.name();p.end();s.set(dest,searches.result(name));}
         else if(cmd=="searchcancel"){auto name=p.name();p.end();searches.cancel(name);}
+        else if(cmd=="intrinsics"){auto mode=p.name();p.end();if(mode!="on"&&mode!="off")throw std::runtime_error("expected on or off");e.intrinsics=mode=="on";}
+        else if(cmd=="speculation"){auto mode=p.name();p.end();if(mode!="on"&&mode!="off")throw std::runtime_error("expected on or off");f.speculative=mode=="on";}
         else if(cmd=="priority"){auto task=p.name();auto priority=p.integer();auto deadline=p.more()?p.number(SIZE_MAX):UINT64_MAX;p.end();if(priority<-100||priority>100)throw std::runtime_error("priority range");f.configure(f.lookup(task),static_cast<int>(priority),deadline);}
         else if(cmd=="taskgroup"){auto task=p.name(),group=p.name();p.end();f.join_group(f.lookup(task),group);}
         else if(cmd=="groupcancel"||cmd=="groupdone"){auto group=p.name();p.end();print(cmd=="groupcancel"?std::to_string(f.cancel_group(group)):(f.group_done(group)?"done":"pending"));}
@@ -48,6 +50,11 @@ struct Extensions09 {
         else if(cmd=="send"){auto name=p.name();auto value=ground();p.end();print(systems.send(name,value)?"sent":"full");}
         else if(cmd=="recv"){auto name=p.name();require("into");auto dest=p.name();p.end();print(systems.recv(name,dest)?"received":"empty");}
         else if(cmd=="pulse"){auto slot=p.name();auto value=ground();p.end();systems.pulse(slot,value);}
+        else if(cmd=="floatfield"){auto name=p.name();auto r=p.number(),c=p.number();auto value=p.name();p.end();size_t used=0;double x=std::stod(value,&used);if(used!=value.size())throw std::runtime_error("invalid float");data.float_fill(name,r,c,x);}
+        else if(cmd=="floatmap"){auto src=p.name(),dest=p.name(),op=p.name(),value=p.name();p.end();size_t used=0;double x=std::stod(value,&used);if(used!=value.size())throw std::runtime_error("invalid float");data.float_map(src,dest,op,x,f.pool().lanes);}
+        else if(cmd=="floatzip"){auto x=p.name(),y=p.name(),dest=p.name(),op=p.name();p.end();data.float_map(x,dest,op,0,f.pool().lanes,y);}
+        else if(cmd=="floatsum"){auto src=p.name(),dest=p.name();p.end();data.set(dest,data.float_sum(src));}
+        else if(cmd=="recordset"){auto src=p.name(),key=p.name(),value=p.name(),dest=p.name();p.end();data.record_set(src,key,value,dest);}
         else if(cmd=="data"){
             auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto type=p.name();
             if(type=="int"){auto v=p.integer();p.end();data.set(name,v);}
@@ -73,12 +80,26 @@ struct Extensions09 {
         else if(cmd=="fieldget"){auto src=p.name();auto r=p.number(),c=p.number();auto dest=p.name();p.end();auto& field=data.as<DataBank::Field>(src);if(r>=field.rows||c>=field.cols)throw std::runtime_error("field bounds");data.set(dest,field.cells[r*field.cols+c]);}
         else if(cmd=="fieldset"){auto name=p.name();auto r=p.number(),c=p.number();auto value=p.integer();p.end();data.put(name,r,c,value);}
         else if(cmd=="fieldmatmul"||cmd=="fieldconvolve"){auto x=p.name(),y=p.name(),dest=p.name();p.end();if(cmd=="fieldmatmul")data.matmul(x,y,dest,f.pool().lanes);else data.convolution(x,y,dest,f.pool().lanes);}
+        else if(cmd=="asyncread"){auto job=p.name(),file=p.quoted();p.end();host.read(job,file);}
+        else if(cmd=="asyncwrite"){auto job=p.name(),src=p.name(),file=p.quoted();p.end();host.write(job,file,data.as<DataBank::Buffer>(src));}
+        else if(cmd=="asynccall"){auto job=p.name(),name=p.name(),src=p.name();p.end();host.adapter(job,name,data.as<DataBank::Buffer>(src));}
+        else if(cmd=="asyncnetwork"){auto job=p.name(),src=p.name();p.end();host.network(job,data.as<DataBank::Buffer>(src));}
+        else if(cmd=="hostpoll"||cmd=="hostwait"){auto job=p.name(),dest=p.name();p.end();auto result=host.poll(job,cmd=="hostwait");if(result){data.set(dest,std::move(*result));print("completed");}else print("pending");}
         else if(cmd=="hostcall"){auto name=p.name(),src=p.name(),dest=p.name();p.end();data.set(dest,systems.call(name,data.as<DataBank::Buffer>(src)));}
+        else if(cmd=="emitcpp"||cmd=="emitwasm"){auto filename=p.quoted();p.end();systems.write(filename,cmd=="emitcpp"?Targets::cpp(e):Targets::wasm(e));}
+        else if(cmd=="emitgpu"){auto op=p.name(),filename=p.quoted();p.end();systems.write(filename,Targets::shader(op));}
         else if(cmd=="saveimage"){auto filename=p.quoted();p.end();systems.write(filename,RuleImage::save(e));}
         else if(cmd=="loadimage"){auto filename=p.quoted();p.end();auto count=RuleImage::load(e,systems.read(filename));if(count)for(auto id:std::vector<size_t>(f.parked.begin(),f.parked.end()))if(f.tasks[id].unmatched)f.wake(id);print("loaded rules="+std::to_string(count));}
         else if(cmd=="fileload"){auto filename=p.quoted(),dest=p.name();p.end();data.set(dest,systems.read(filename));}
         else if(cmd=="filesave"){auto src=p.name(),filename=p.quoted();p.end();systems.write(filename,data.as<DataBank::Buffer>(src));}
         else if(cmd=="clock"){auto dest=p.name();p.end();data.set(dest,static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()));}
+        else if(cmd=="auditstart"){p.end();events.start();}
+        else if(cmd=="auditverify"){p.end();print(std::string(events.verify()?"audit confirmed ":"audit mismatch ")+std::to_string(events.size()));}
+        else if(cmd=="auditstop"){p.end();events.stop();}
+        else if(cmd=="disasm"){p.end();print(disassemble(e));}
+        else if(cmd=="frontierdot"){auto filename=p.quoted();p.end();auto dot=frontier_dot(f);systems.write(filename,DataBank::Buffer(dot.begin(),dot.end()));}
+        else if(cmd=="applymany"){auto list=names();p.end();std::vector<Id> roots;for(auto& n:list)roots.push_back(s.get(n));auto result=b.executor.apply(roots,f.pool().lanes);s.commit(list,result.data());}
+        else if(cmd=="batchchain"){auto src=p.name(),dest=p.name();auto rounds=p.number(1000);p.end();auto values=b.get(src);for(size_t i=0;i<rounds;++i)values=b.executor.apply(values,f.pool().lanes);b.set(dest,std::move(values));}
         else if(cmd=="tracecompile"){auto root=ground();p.end();auto plan=e.trace_plan(root,true);print(plan?"trace steps="+std::to_string(plan->steps):"no safe trace");}
         else if(cmd=="tracecode"){auto root=ground();p.end();auto plan=e.trace_plan(root,true);if(!plan||!plan->native)print("no native trace");else{
             auto* bytes=reinterpret_cast<const uint8_t*>(plan->native->call);std::ostringstream out;out<<std::hex<<std::setfill('0');

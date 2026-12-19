@@ -1,4 +1,6 @@
-# EXA 0.9 — Exchange Architecture (Exist)
+# EXA 0.9.1 — Exchange Architecture (Exist)
+
+EXA 0.9.1 adds guarded nested/loop traces, ordered parallel resumable BFS, coroutine joins, speculative Strands, wide transactions, typed arithmetic and SIMD Fields, C++ AOT/WASM output, GPU Field shader generation, asynchronous host adapters, module visibility and publication journals. See [FEATURES091.md](FEATURES091.md) and run `feature091.exa`.
 
 EXA 0.9 expands the controller with guarded native traces, versioned branches, generational collection, Flow/Fold, resumable searches, typed Fields, groups, channels, modules, verified portable rule images, and capability-gated host adapters. See [FEATURES09.md](FEATURES09.md) for usage and the remaining feature-freeze requirements. Run `feature09.exa`.
 
@@ -31,7 +33,7 @@ ctest --test-dir build -C Release --output-on-failure
 Linux x64, GCC or Clang:
 
 ```sh
-g++ -std=c++17 -O3 -pthread -Wall -Wextra -Wpedantic main.cpp -o exa
+g++ -std=c++17 -O3 -pthread -Wall -Wextra -Wpedantic main.cpp -ldl -o exa
 ./exa
 ./exa --test
 ./exa --run examples.exa
