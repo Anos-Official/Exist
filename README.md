@@ -1,4 +1,6 @@
-# EXA 0.9.2 — Exchange Architecture (Exist)
+# EXA 1.0 — Exchange Architecture (Exist)
+
+EXA 1.0 is a performance-only release: DAG-aware structural equality, deep ordered rule discrimination, exact proven-result caching, lower-overhead allocation and collection, optimized batch publication and SIMD/checked integer Fields. See [PERFORMANCE10.md](PERFORMANCE10.md).
 
 EXA 0.9.2 adds observed traces, fused and automatic batching, unboxed scalar leaves, parallel wide transactions, incremental constraint search, typed offline exports, ARM64 JIT generation, structural GPU shaders, host replay, explicit network endpoints, isolated rule-image execution and device encoders. See [FEATURES092.md](FEATURES092.md) for exact capabilities and hardware validation boundaries.
 

@@ -1,0 +1,60 @@
+Section | Mode | v0.9.2 ms | v1.0 ms | speedup
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms | EXA interpreted | 50.398 | 46.423 | 1.09x
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms | EXA bytecode | 41.411 | 42.794 | 0.97x
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms | EXA native JIT | 45.389 | 46.285 | 0.98x
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms | EXA adaptive dispatch | 30.665 | 13.938 | 2.20x
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms | EXA specialized | 0.353 | 0.351 | 1.01x
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms | Native C++ logic | 0.190 | 0.191 | 0.99x
+Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms | Native C++ LUT | 0.441 | 0.471 | 0.94x
+Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms | EXA interpreted + GC | 13.425 | 11.559 | 1.16x
+Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms | EXA bytecode + GC | 9.376 | 9.462 | 0.99x
+Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms | EXA bytecode no GC | 11.411 | 11.694 | 0.98x
+Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms | EXA native + GC | 8.587 | 8.882 | 0.97x
+Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms | EXA projected bytecode | 5.908 | 5.978 | 0.99x
+Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms | EXA projected native | 3.610 | 3.719 | 0.97x
+Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms | Native C++ stack | 0.408 | 0.418 | 0.98x
+Chain benchmark: 20000 normalizations of a 32-rule terminating chain, hot cache | EXA bytecode | 21.028 | 21.695 | 0.97x
+Chain benchmark: 20000 normalizations of a 32-rule terminating chain, hot cache | EXA fused | 0.089 | 0.089 | 1.00x
+Frontier benchmark: 2048 parked continuations, 256 publications (sparse), seven runs, ms | Full waiter scan | 2.865 | 4.283 | 0.67x
+Frontier benchmark: 2048 parked continuations, 256 publications (sparse), seven runs, ms | Indexed frontier | 0.095 | 0.096 | 0.99x
+Frontier benchmark: 2048 parked continuations, 1 publications (dense), seven runs, ms | Full waiter scan | 0.279 | 0.315 | 0.89x
+Frontier benchmark: 2048 parked continuations, 1 publications (dense), seven runs, ms | Indexed frontier | 0.296 | 0.325 | 0.91x
+Strand benchmark: 128 independent deep structural comparisons; 7 runs, ms, includes worker startup | 1 worker(s) | 17.075 | 0.029 | 588.79x
+Strand benchmark: 128 independent deep structural comparisons; 7 runs, ms, includes worker startup | 2 worker(s) | 9.457 | 0.185 | 51.12x
+Strand benchmark: 128 independent deep structural comparisons; 7 runs, ms, includes worker startup | 4 worker(s) | 5.956 | 0.197 | 30.23x
+Native Strand benchmark: 4096 tasks, 128 ordered rules, 7 runs (ms); generation separate from execution | Bytecode 2 lanes | 4.412 | 5.043 | 0.87x
+Native Strand benchmark: 4096 tasks, 128 ordered rules, 7 runs (ms); generation separate from execution | Bytecode 4 lanes | 4.684 | 4.510 | 1.04x
+Native Strand benchmark: 4096 tasks, 128 ordered rules, 7 runs (ms); generation separate from execution | Native 2 lanes | 2.770 | 2.413 | 1.15x
+Native Strand benchmark: 4096 tasks, 128 ordered rules, 7 runs (ms); generation separate from execution | Native 4 lanes | 4.042 | 3.610 | 1.12x
+Native Strand benchmark: 4096 tasks, 128 ordered rules, 7 runs (ms); generation separate from execution | 1 lane(s) | 3.625 | 4.677 | 0.78x
+Native Strand benchmark: 4096 tasks, 128 ordered rules, 7 runs (ms); generation separate from execution | 2 lane(s) | 2.280 | 2.599 | 0.88x
+Native Strand benchmark: 4096 tasks, 128 ordered rules, 7 runs (ms); generation separate from execution | 4 lane(s) | 1.783 | 2.060 | 0.87x
+Parallel Depth benchmark: absent goal, 349525 structural occurrences, 7 runs (ms), pool warmed | 1 lane(s) | 1.627 | 1.603 | 1.01x
+Parallel Depth benchmark: absent goal, 349525 structural occurrences, 7 runs (ms), pool warmed | 2 lane(s) | 0.900 | 1.537 | 0.59x
+Parallel Depth benchmark: absent goal, 349525 structural occurrences, 7 runs (ms), pool warmed | 4 lane(s) | 0.819 | 0.824 | 0.99x
+Generative Depth benchmark: absent goal, 21845 generated states, 7 runs (ms), pool warmed | 1 lane(s) | 2.715 | 2.584 | 1.05x
+Generative Depth benchmark: absent goal, 21845 generated states, 7 runs (ms), pool warmed | 2 lane(s) | 1.097 | 1.434 | 0.76x
+Generative Depth benchmark: absent goal, 21845 generated states, 7 runs (ms), pool warmed | 4 lane(s) | 0.809 | 0.727 | 1.11x
+Batch benchmark: 100000 distinct handles; 64 ordered rules, 7 runs (ms) | Scalar native | 49.593 | 4.565 | 10.86x
+Batch benchmark: 100000 distinct handles; 64 ordered rules, 7 runs (ms) | Batch bytecode 1 lane | 27.769 | 3.802 | 7.30x
+Batch benchmark: 100000 distinct handles; 64 ordered rules, 7 runs (ms) | Batch native 1 lane | 6.239 | 3.148 | 1.98x
+Batch benchmark: 100000 distinct handles; 64 ordered rules, 7 runs (ms) | Batch native 2 lanes | 5.351 | 3.352 | 1.60x
+Batch benchmark: 100000 distinct handles; 64 ordered rules, 7 runs (ms) | Batch native 4 lanes | 4.443 | 3.829 | 1.16x
+Batch benchmark: 100000 repeated handles (64 unique); 64 ordered rules, 7 runs (ms) | Scalar native | 48.634 | 4.458 | 10.91x
+Batch benchmark: 100000 repeated handles (64 unique); 64 ordered rules, 7 runs (ms) | Batch bytecode 1 lane | 0.332 | 0.332 | 1.00x
+Batch benchmark: 100000 repeated handles (64 unique); 64 ordered rules, 7 runs (ms) | Batch native 1 lane | 0.309 | 0.325 | 0.95x
+Batch benchmark: 100000 repeated handles (64 unique); 64 ordered rules, 7 runs (ms) | Batch native 2 lanes | 0.389 | 0.323 | 1.20x
+Batch benchmark: 100000 repeated handles (64 unique); 64 ordered rules, 7 runs (ms) | Batch native 4 lanes | 0.329 | 0.357 | 0.92x
+Batch benchmark: 100000 distinct handles, single capture-only rule, 7 runs (ms) | Scalar native | 2.512 | 2.288 | 1.10x
+Batch benchmark: 100000 distinct handles, single capture-only rule, 7 runs (ms) | Batch native 1 lane | 1.214 | 1.167 | 1.04x
+Batch benchmark: 100000 distinct handles, single capture-only rule, 7 runs (ms) | Batch native 4 lanes | 1.615 | 1.604 | 1.01x
+Adaptive batch benchmark: 100000 distinct handles; 64 rules, 16 learning rounds + 7 timed rounds (ms) | Forced native 4 lanes | 4.875 | 3.454 | 1.41x
+Adaptive batch benchmark: 100000 distinct handles; 64 rules, 16 learning rounds + 7 timed rounds (ms) | Adaptive | 3.831 | 2.866 | 1.34x
+Adaptive light batch: 100000 distinct capture-only inputs; 16 learning + 7 timed rounds (ms) | Forced native 4 lanes | 1.530 | 1.440 | 1.06x
+Adaptive light batch: 100000 distinct capture-only inputs; 16 learning + 7 timed rounds (ms) | Adaptive | 1.115 | 1.212 | 0.92x
+Adaptive Strand: 512 two-item cheap waves, 7 runs (ms) | Forced native 4 lanes | 14.410 | 17.416 | 0.83x
+Adaptive Strand: 512 two-item cheap waves, 7 runs (ms) | Adaptive | 0.115 | 0.146 | 0.79x
+Adaptive Depth: 512 small searches (3 visits each), 7 runs (ms) | Forced native 4 lanes | 14.500 | 16.523 | 0.88x
+Adaptive Depth: 512 small searches (3 visits each), 7 runs (ms) | Adaptive | 0.029 | 0.029 | 1.00x
+Adaptive scalar: 100000 capture-only rewrites, 7 runs (ms) | Forced native | 2.204 | 2.180 | 1.01x
+Adaptive scalar: 100000 capture-only rewrites, 7 runs (ms) | Adaptive | 1.706 | 1.731 | 0.99x

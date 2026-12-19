@@ -15,6 +15,7 @@ class BatchExecutor {
         bool attempted=false;size_t seen=0;
     };
     std::unordered_map<uint32_t,std::unique_ptr<Group>> groups;
+    std::unordered_map<const std::vector<size_t>*,std::unique_ptr<Group>> path_groups;
     size_t revision=SIZE_MAX,native_cache_chunks=0,native_cache_bytes=0,invocation=0;
     struct Item {Id root,result=NONE;const Group* group=nullptr;bool matched=false;};
     struct Tile {
@@ -113,7 +114,7 @@ public:
         stats={};stats.items=input.size();
         if(input.empty())return {};
         if(e.intrinsics){std::vector<Id> out;out.reserve(input.size());for(auto id:input){auto result=e.rewrite(id);out.push_back(result.value_or(id));if(result)++stats.matched;}stats.unique=input.size();return out;}
-        if(revision!=e.code.size()){groups.clear();native_cache_chunks=native_cache_bytes=0;revision=e.code.size();}
+        if(revision!=e.code.size()){groups.clear();path_groups.clear();native_cache_chunks=native_cache_bytes=0;revision=e.code.size();}
         // Exact ID deduplication: no structural hashing/equality needed, and
         // one dense index supports ordered scattering without a per-item map.
         std::vector<Id> index(e.a.nodes.size(),NONE);
@@ -160,14 +161,24 @@ public:
             // dispatch without storing a group per shape.
             std::vector<Group*> pending;++invocation;
             auto mark=[&](Group* g){if(use_native&&!g->attempted&&g->seen!=invocation){g->seen=invocation;pending.push_back(g);}};
-            uint32_t previous=UINT32_MAX;const Group* cached=nullptr;
+            uint32_t previous=UINT32_MAX;const Group* cached=nullptr;bool previous_path=false;
             for(auto& item:items){
                 const auto& n=e.a.nodes[item.root];auto key=Engine::key(n.tag,n.arity);
-                if(key==previous){item.group=cached;continue;}
-                previous=key;
+                if(key==previous&&!previous_path){item.group=cached;continue;}
+                if(auto selected=e.path_candidates(n)){
+                    previous=key;previous_path=true;
+                    auto found=path_groups.find(selected);
+                    if(found!=path_groups.end()){item.group=found->second.get();mark(found->second.get());continue;}
+                    if(groups.size()+path_groups.size()<MAX_GROUPS){
+                        auto group=std::make_unique<Group>();group->rules=*selected;item.group=group.get();
+                        mark(group.get());path_groups.emplace(selected,std::move(group));continue;
+                    }
+                    item.group=nullptr;continue;
+                }
+                previous=key;previous_path=false;
                 auto found=groups.find(key);
                 if(found!=groups.end()){item.group=cached=found->second.get();mark(found->second.get());continue;}
-                if(groups.size()==MAX_GROUPS){item.group=cached=nullptr;continue;}
+                if(groups.size()+path_groups.size()>=MAX_GROUPS){item.group=cached=nullptr;continue;}
                 auto group=std::make_unique<Group>(make_group(n));item.group=cached=group.get();
                 mark(group.get());groups.emplace(key,std::move(group));
             }
@@ -193,6 +204,7 @@ public:
                 for(auto& tile:tiles)if(tile.error)std::rethrow_exception(tile.error);
                 for(size_t t=0;t<count;++t){
                     auto& tile=tiles[t];stats.native_calls+=tile.calls;
+                    if(tile.staged.empty())continue;
                     remap.clear();remap.reserve(tile.staged.size());
                     auto resolve=[&](Id id){return id&StrandProposal::LOCAL?remap[id&~StrandProposal::LOCAL]:id;};
                     for(auto& n:tile.staged){

@@ -37,7 +37,7 @@ void batch_tests(){
         bool correct=result.size()==input.size();
         for(size_t i=0;i<result.size();++i)correct&=i%3==0?result[i]==payload:a.show(result[i])=="Out(Nested(P))";
         check(correct&&batch.stats.tiles==36&&batch.stats.unique==9000&&batch.stats.matched==9000,"batch multi-block tiles preserve order and local handle isolation");
-        if(NativeProgram::supported())check(batch.stats.native_chunks==4&&batch.stats.native_calls==21000,"batch native chunks and result-register capture");
+        if(NativeProgram::supported())check(batch.stats.native_chunks==2&&batch.stats.native_calls==9000,"batch native chunks and result-register capture");
         auto again=batch.apply(input,lanes);
         check(batch.stats.native_chunks==0&&a.equal(again.back(),result.back()),"batch compiled plans reused across calls");
     }

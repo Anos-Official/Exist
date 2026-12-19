@@ -63,6 +63,10 @@ struct Arena {
     std::unordered_map<std::string,Sym> names;
     std::vector<std::string> labels;
     std::unordered_map<Sym,Id> atoms;
+    std::vector<Id> atom_ids;
+    std::vector<uint8_t> scalar_flags;
+    std::vector<uint8_t> gc_marked;
+    std::vector<Id> gc_work;
     // Unboxed leaves use the existing 16-byte payload area (arity zero).
     // A canonical distinct tag preserves matching and JIT equality semantics.
     std::unordered_map<Sym,uint64_t> scalar_bits;
@@ -89,16 +93,17 @@ struct Arena {
         uint64_t bits=0;bool typed=scalar_name(original);std::string name=typed?scalar_label(original,bits):original;
         if(auto i=names.find(name);i!=names.end())return i->second;
         if(labels.size()>=TAG_FREE) throw std::runtime_error("symbol limit");
-        Sym s=static_cast<Sym>(labels.size());labels.push_back(name);names.emplace(name,s);if(typed)scalar_bits.emplace(s,bits);return s;
+        Sym s=static_cast<Sym>(labels.size());labels.push_back(name);names.emplace(name,s);atom_ids.push_back(NONE);scalar_flags.push_back(typed);if(typed)scalar_bits.emplace(s,bits);return s;
     }
     bool valid(Id id) const {return id<nodes.size() && nodes[id].tag!=TAG_FREE;}
     // Internal validated constructor: bytecode/JIT can supply known valid symbol,
     // arity and child IDs, avoiding repeated checks for every construction.
     Id make_known(Sym s,const Id* args,size_t count) {
-        if(!count) if(auto i=atoms.find(s);i!=atoms.end()) return i->second;
+        if(!count&&atom_ids[s]!=NONE)return atom_ids[s];
         if(live()>=node_limit)throw std::runtime_error("arena node budget exhausted");
         Node n{s,static_cast<uint32_t>(count),{}};
-        if(auto it=scalar_bits.find(s);it!=scalar_bits.end()){
+        if(scalar_flags[s]){
+            auto it=scalar_bits.find(s);
             if(count)throw std::runtime_error("unboxed scalar cannot have children");
             n.args[0]=static_cast<uint32_t>(it->second);n.args[1]=static_cast<uint32_t>(it->second>>32);
         }
@@ -106,7 +111,7 @@ struct Arena {
         Id id;
         if(!free_ids.empty()){id=free_ids.back();free_ids.pop_back();nodes[id]=n;ages[id]=0;}
         else {if(nodes.size()>=1000000)throw std::runtime_error("arena node budget exhausted");id=static_cast<Id>(nodes.size());nodes.push_back(n);ages.push_back(0);}
-        if(!count)atoms.emplace(s,id);
+        if(!count){atoms.emplace(s,id);atom_ids[s]=id;}
         return id;
     }
     Id make_hot(Sym s,const Id* args,size_t count){
@@ -129,8 +134,8 @@ struct Arena {
     size_t collect(const std::vector<Id>& roots,bool minor=false){
         ++collections;if(minor)++minor_collections;
         hot_records.fill(NONE);
-        std::vector<uint8_t> marked(nodes.size());std::vector<Id> work;
-        auto mark=[&](Id id){if(!valid(id))throw std::runtime_error("invalid GC root");if(!marked[id]){marked[id]=1;work.push_back(id);}};
+        gc_marked.assign(nodes.size(),0);gc_work.clear();auto& marked=gc_marked;auto& work=gc_work;
+        auto mark=[&](Id id){if(!valid(id))throw std::runtime_error("invalid GC root");if(!marked[id]){marked[id]=1;if(!minor||ages[id]<2)work.push_back(id);}};
         for(auto r:roots)mark(r);
         for(auto& pair:atoms)mark(pair.second);
         if(minor)for(size_t i=0;i<nodes.size();++i)if(ages[i]>=2&&valid(static_cast<Id>(i)))mark(static_cast<Id>(i));
@@ -146,13 +151,32 @@ struct Arena {
         const Node& n=nodes.at(id); std::string out=labels.at(n.tag);
         if(n.arity) {out+='(';for(int i=0;i<n.arity;++i){if(i)out+=", ";out+=show(n.args[i],depth+1);}out+=')';}return out;
     }
+    // Per-call exact DAG memo. Cached heights preserve the existing depth
+    // limit even when a shared subtree is reached along a longer path.
     bool equal(Id x,Id y,unsigned depth=0) const {
         if(depth>512)throw std::runtime_error("equality depth budget exhausted");
         if(x==y)return true;
         const Node& a=nodes.at(x);const Node& b=nodes.at(y);
         if(a.tag!=b.tag||a.arity!=b.arity)return false;
-        for(int i=0;i<a.arity;++i)if(!equal(a.args[i],b.args[i],depth+1))return false;
-        return true;
+        if(!a.arity)return true;
+        if(a.args==b.args&&depth<512)return true;
+        struct Entry {uint64_t stamp=0,key=0;unsigned height=0;};
+        struct Memo {uint64_t stamp=0;std::array<Entry,1024> entries{};};
+        static thread_local Memo memo;
+        if(++memo.stamp==0){for(auto& entry:memo.entries)entry.stamp=0;++memo.stamp;}
+        auto walk=[&](auto&& self,Id l,Id r,unsigned level,unsigned& height)->bool{
+            if(level>512)throw std::runtime_error("equality depth budget exhausted");
+            height=0;if(l==r)return true;
+            const Node& left=nodes.at(l);const Node& right=nodes.at(r);
+            if(left.tag!=right.tag||left.arity!=right.arity)return false;
+            if(!left.arity)return true;
+            uint64_t key=(uint64_t(l)<<32)|r;
+            auto& entry=memo.entries[((uint64_t(l)*0x9e3779b1u)^(uint64_t(r)*0x85ebca77u))%memo.entries.size()];
+            if(entry.stamp==memo.stamp&&entry.key==key&&level+entry.height<=512){height=entry.height;return true;}
+            for(size_t i=0;i<left.arity;++i){unsigned h=0;if(!self(self,left.args[i],right.args[i],level+1,h))return false;height=std::max(height,h+1);}
+            entry={memo.stamp,key,height};return true;
+        };
+        unsigned height=0;return walk(walk,x,y,depth,height);
     }
 };
 struct Expr { int var=-1; Sym tag=0; std::vector<Expr> args; };
@@ -264,6 +288,11 @@ struct Engine {
     // patterns cannot match. Deep tests and repeated variables still execute.
     struct CacheEntry {bool valid=false;std::array<uint32_t,5> shape{};std::vector<size_t> candidates;Id direct=NONE;};
     std::array<CacheEntry,64> cache{};
+    struct DirectEntry{Id root=NONE,result=NONE;};
+    std::array<DirectEntry,1024> direct_cache{};
+    size_t direct_epoch=SIZE_MAX;
+    void reset_direct(){for(auto& x:direct_cache)x.root=NONE;direct_epoch=a.collections;}
+    DirectEntry& direct_slot(Id root){if(direct_epoch!=a.collections)reset_direct();return direct_cache[root%direct_cache.size()];}
     using Bindings=std::array<Id,16>;
     explicit Engine(Arena& arena,Backend b=Backend::Native):a(arena),backend(b){}
     Engine(const Engine&)=delete;Engine& operator=(const Engine&)=delete;
@@ -288,6 +317,7 @@ struct Engine {
         }
         rules.push_back(std::move(rule));code.push_back(std::move(compiled));material_hot.emplace_back();project_hot.emplace_back();atom_plans.clear();traces.clear();observed_traces.clear();
         for(auto& entry:cache)entry.valid=false;
+        reset_direct();path_plans.clear();
         for(auto& group:groups)group=HotGroup{};
         if(adaptive)adaptive->invalidate();
     }
@@ -299,7 +329,7 @@ struct Engine {
     }
     Id build(const Expr& e,const Bindings& b){
         if(e.var>=0)return b[e.var];
-        std::vector<Id> children;children.reserve(e.args.size());for(auto& c:e.args)children.push_back(build(c,b));return a.make(e.tag,children);
+        std::array<Id,4> children{};for(size_t i=0;i<e.args.size();++i)children[i]=build(e.args[i],b);return a.make(e.tag,children.data(),e.args.size());
     }
     std::optional<Id> rewrite_interpreted(Id root){
         if(!a.valid(root))throw std::runtime_error("invalid root");
@@ -324,11 +354,69 @@ struct Engine {
         }
         return code[i].execute(a,root,scratch);
     }
+    // A discriminating literal path narrows large ordered rule sets.
+    // Rules with a variable/missing path stay in every relevant bucket.
+    struct PathPlan {
+        std::array<uint8_t,4> path{};size_t depth=0;
+        std::unordered_map<uint32_t,std::vector<size_t>> buckets;
+        std::vector<size_t> fallback;
+    };
+    std::unordered_map<uint32_t,PathPlan> path_plans;
+    const std::vector<size_t>* path_candidates(const Node& root){
+        auto source=lookup(root.tag,root.arity);
+        if(!source||source->size()<16||source->size()>512||!wildcards.empty())return nullptr;
+        uint32_t shape=key(root.tag,root.arity);
+        auto [it,created]=path_plans.try_emplace(shape);
+        auto& plan=it->second;
+        if(created){
+            struct Score{size_t coverage=0;std::set<uint32_t> keys;};
+            std::map<unsigned,Score> scores;
+            for(auto id:*source){
+                if(std::any_of(code[id].tests.begin(),code[id].tests.end(),[](const MatchCode& t){return t.op==MatchOp::Equal;}))continue;
+                auto visit=[&](auto&& self,const Expr& e,unsigned path,unsigned depth)->void{
+                    if(e.var>=0)return;
+                    if(depth){auto& score=scores[path];++score.coverage;score.keys.insert(key(e.tag,e.args.size()));}
+                    if(depth<4)for(unsigned i=0;i<e.args.size();++i)self(self,e.args[i],path*4+i,depth+1);
+                };
+                visit(visit,rules[id].before,1,0);
+            }
+            size_t best=0;unsigned chosen=0;
+            for(auto& [path,score]:scores){
+                // Only useful paths constrain most rules and split into many keys.
+                if(score.keys.size()<8||score.coverage*2<source->size())continue;
+                size_t value=score.coverage*(score.keys.size()-1);
+                if(value>best){best=value;chosen=path;}
+            }
+            if(chosen){
+                std::array<uint8_t,4> reverse{};
+                while(chosen>1){reverse[plan.depth++]=chosen%4;chosen/=4;}
+                for(size_t i=0;i<plan.depth;++i)plan.path[i]=reverse[plan.depth-i-1];
+                std::vector<std::pair<size_t,std::optional<uint32_t>>> literals;
+                for(auto id:*source){
+                    const Expr* expr=&rules[id].before;
+                    for(size_t i=0;i<plan.depth&&expr;++i){
+                        auto child=plan.path[i];expr=expr->var<0&&child<expr->args.size()?&expr->args[child]:nullptr;
+                    }
+                    std::optional<uint32_t> literal;
+                    if(expr&&expr->var<0&&!std::any_of(code[id].tests.begin(),code[id].tests.end(),[](const MatchCode& t){return t.op==MatchOp::Equal;})){literal=key(expr->tag,expr->args.size());plan.buckets.try_emplace(*literal);}
+                    else plan.fallback.push_back(id);
+                    literals.emplace_back(id,literal);
+                }
+                for(auto& [literal,bucket]:plan.buckets)for(auto& [id,value]:literals)if(!value||*value==literal)bucket.push_back(id);
+            }
+        }
+        if(!plan.depth)return nullptr;
+        const Node* node=&root;
+        for(size_t i=0;i<plan.depth;++i){auto child=plan.path[i];if(child>=node->arity)return &plan.fallback;node=&a.nodes[node->args[child]];}
+        auto found=plan.buckets.find(key(node->tag,node->arity));
+        return found==plan.buckets.end()?&plan.fallback:&found->second;
+    }
     const std::vector<size_t>& candidates_for(const Node& n,Id* direct=nullptr){
         static const std::vector<size_t> empty;
         auto hit=lookup(n.tag,n.arity);
         if(!hit)return empty;
         const auto& candidates=*hit;
+        if(candidates.size()>=16&&candidates.size()<=512)if(auto path=path_candidates(n))return *path;
         if(candidates.size()<3||candidates.size()>64)return candidates;
         std::array<uint32_t,5> shape{};shape[0]=key(n.tag,n.arity);
         uint64_t hash=shape[0]+1;
@@ -359,8 +447,9 @@ struct Engine {
         if(!a.valid(root))throw std::runtime_error("invalid root");
         const Node& n=a.nodes[root];
         if(wildcards.empty()){
+            if(adaptive&&rules.size()>=3){auto& slot=direct_slot(root);if(slot.root==root){++direct_hits;return slot.result;}}
             Id direct=NONE;const auto& candidates=candidates_for(n,adaptive?&direct:nullptr);
-            if(direct!=NONE){++direct_hits;return direct;}
+            if(direct!=NONE){direct_slot(root)={root,direct};++direct_hits;return direct;}
             for(auto i:candidates)if(auto r=execute_rule(i,root,native))return r;
             return {};
         }
@@ -398,8 +487,9 @@ struct Engine {
         if(!a.valid(root))throw std::runtime_error("invalid root");
         const auto& n=a.nodes[root];
         if(wildcards.empty()){
+            if(rules.size()>=3){auto& slot=direct_slot(root);if(slot.root==root){++direct_hits;policy().record(Family::Scalar,Strategy::Direct);return slot.result;}}
             Id direct=NONE;const auto& selected=candidates_for(n,&direct);
-            if(direct!=NONE){++direct_hits;policy().record(Family::Scalar,Strategy::Direct);return direct;}
+            if(direct!=NONE){direct_slot(root)={root,direct};++direct_hits;policy().record(Family::Scalar,Strategy::Direct);return direct;}
             // A single root test (with distinct variables) proves a capture
             // or constant result. Deep checks/repeated variables never skip.
             if(selected.size()==1){
@@ -952,6 +1042,7 @@ void chain_benchmark(size_t repeats){
 #include "feature09_tests.hpp"
 #include "feature091_tests.hpp"
 #include "feature092_tests.hpp"
+#include "perf10_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct ModuleAccess{
     std::map<std::string,std::set<std::string>> exports,hidden;
@@ -1184,6 +1275,6 @@ int main(int argc,char** argv){try{
         }
     }
     if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--adaptive file|--native file|--bytecode file|--interpret file] [--allow-files ROOT] [--allow-loopback PORT] [--adapter NAME PATH]");
-    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();feature092_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();feature092_tests();perf10_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
     size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);adaptive_benchmark(n);
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

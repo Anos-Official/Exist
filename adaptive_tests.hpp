@@ -55,8 +55,8 @@ void adaptive_tests(){
     }
     {
         Arena a;Engine e(a,Backend::Adaptive);LanePool lanes(4);Depth depth(e,&lanes);
-        auto goal=p(a,"Missing");Id small=a.term("Tree",{a.atom("A"),a.atom("B")});
-        auto r=depth.search(small,goal,false,1000);
+        auto goal=p(a,"Missing");Id small_tree=a.term("Tree",{a.atom("A"),a.atom("B")});
+        auto r=depth.search(small_tree,goal,false,1000);
         check(r.visits==3&&depth.parallel_branches==0,"adaptive Depth avoids parallelism for small tree");
         Id large=a.atom("Dead");for(int i=0;i<5;++i)large=a.term("Tree",{large,large,large,large});
         bool same=true;for(int i=0;i<8;++i){auto result=depth.search(large,goal,false,10000);same&=result.state==DepthState::Exhausted&&result.visits==1365;}

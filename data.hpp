@@ -41,17 +41,26 @@ public:
     template<class T> const T& as(const std::string& n)const{return std::get<T>(get(n)->data);}
     void copy(const std::string& src,const std::string& dst){put_ref(dst,get(src));}
     void drop(const std::string& n){if(!values.erase(n))throw std::runtime_error("unknown data");}
-    static int64_t arithmetic(int64_t a,int64_t b,const std::string& op){
+    enum class Arithmetic {Add,Sub,Mul,Div};
+    static Arithmetic arithmetic_op(const std::string& op){
+        if(op=="add")return Arithmetic::Add;
+        if(op=="sub")return Arithmetic::Sub;
+        if(op=="mul")return Arithmetic::Mul;
+        if(op=="div")return Arithmetic::Div;
+        throw std::runtime_error("unknown arithmetic operation");
+    }
+    static int64_t arithmetic(int64_t a,int64_t b,Arithmetic op){
         using L=std::numeric_limits<int64_t>;
-        if(op=="add"){if((b>0&&a>L::max()-b)||(b<0&&a<L::min()-b))throw std::runtime_error("integer overflow");return a+b;}
-        if(op=="sub"){if((b<0&&a>L::max()+b)||(b>0&&a<L::min()+b))throw std::runtime_error("integer overflow");return a-b;}
-        if(op=="mul"){
+        if(op==Arithmetic::Add){if((b>0&&a>L::max()-b)||(b<0&&a<L::min()-b))throw std::runtime_error("integer overflow");return a+b;}
+        if(op==Arithmetic::Sub){if((b<0&&a>L::max()+b)||(b>0&&a<L::min()+b))throw std::runtime_error("integer overflow");return a-b;}
+        if(op==Arithmetic::Mul){
             if(a>0?(b>0?a>L::max()/b:b<L::min()/a):a<0?(b>0?a<L::min()/b:b<0&&a<L::max()/b):false)throw std::runtime_error("integer overflow");
             return a*b;
         }
-        if(op=="div"){if(!b||(a==L::min()&&b==-1))throw std::runtime_error("integer division error");return a/b;}
+        if(op==Arithmetic::Div){if(!b||(a==L::min()&&b==-1))throw std::runtime_error("integer division error");return a/b;}
         throw std::runtime_error("unknown arithmetic operation");
     }
+    static int64_t arithmetic(int64_t a,int64_t b,const std::string& op){return arithmetic(a,b,arithmetic_op(op));}
     void compute(const std::string& dest,const std::string& op,const std::string& x,const std::string& y){
         auto a=get(x),b=get(y);
         if(auto i=std::get_if<int64_t>(&a->data)){set(dest,arithmetic(*i,std::get<int64_t>(b->data),op));return;}
@@ -74,21 +83,21 @@ public:
         field(name,rows,cols,std::vector<int64_t>(rows*cols,value));
     }
     void map(const std::string& src,const std::string& dest,const std::string& op,int64_t scalar,LanePool& lanes){
-        auto& input=as<Field>(src);Field out=input;
-        tiles(out.cells.size(),lanes,[&](size_t i){out.cells[i]=arithmetic(input.cells[i],scalar,op);});
+        auto& input=as<Field>(src);auto operation=arithmetic_op(op);Field out{input.rows,input.cols,std::vector<int64_t>(input.cells.size())};
+        tiles(out.cells.size(),lanes,[&](size_t i){out.cells[i]=arithmetic(input.cells[i],scalar,operation);});
         set(dest,std::move(out));
     }
     void zip(const std::string& x,const std::string& y,const std::string& dest,const std::string& op,LanePool& lanes){
         auto& a=as<Field>(x);auto& b=as<Field>(y);if(a.rows!=b.rows||a.cols!=b.cols)throw std::runtime_error("field shape mismatch");
-        Field out=a;tiles(out.cells.size(),lanes,[&](size_t i){out.cells[i]=arithmetic(a.cells[i],b.cells[i],op);});set(dest,std::move(out));
+        auto operation=arithmetic_op(op);Field out{a.rows,a.cols,std::vector<int64_t>(a.cells.size())};tiles(out.cells.size(),lanes,[&](size_t i){out.cells[i]=arithmetic(a.cells[i],b.cells[i],operation);});set(dest,std::move(out));
     }
     void stencil(const std::string& src,const std::string& dest,LanePool& lanes){
         auto& f=as<Field>(src);Field out=f;
         tiles(f.cells.size(),lanes,[&](size_t i){size_t r=i/f.cols,c=i%f.cols;int64_t sum=f.cells[i];
-            if(r)sum=arithmetic(sum,f.cells[i-f.cols],"add");
-            if(r+1<f.rows)sum=arithmetic(sum,f.cells[i+f.cols],"add");
-            if(c)sum=arithmetic(sum,f.cells[i-1],"add");
-            if(c+1<f.cols)sum=arithmetic(sum,f.cells[i+1],"add");
+            if(r)sum=arithmetic(sum,f.cells[i-f.cols],Arithmetic::Add);
+            if(r+1<f.rows)sum=arithmetic(sum,f.cells[i+f.cols],Arithmetic::Add);
+            if(c)sum=arithmetic(sum,f.cells[i-1],Arithmetic::Add);
+            if(c+1<f.cols)sum=arithmetic(sum,f.cells[i+1],Arithmetic::Add);
             out.cells[i]=sum;});set(dest,std::move(out));
     }
     void region(const std::string& src,const std::string& dest,size_t r,size_t c,size_t rows,size_t cols){
@@ -103,7 +112,7 @@ public:
         if(a.cols!=b.rows||a.rows>MAX/b.cols||a.rows*b.cols>100000000/a.cols)throw std::runtime_error("matrix shape or work budget");
         Field out{a.rows,b.cols,std::vector<int64_t>(a.rows*b.cols)};
         tiles(out.cells.size(),lanes,[&](size_t i){auto r=i/b.cols,c=i%b.cols;int64_t acc=0;
-            for(size_t k=0;k<a.cols;++k)acc=arithmetic(acc,arithmetic(a.cells[r*a.cols+k],b.cells[k*b.cols+c],"mul"),"add");
+            for(size_t k=0;k<a.cols;++k)acc=arithmetic(acc,arithmetic(a.cells[r*a.cols+k],b.cells[k*b.cols+c],Arithmetic::Mul),Arithmetic::Add);
             out.cells[i]=acc;
         });set(dest,std::move(out));
     }
@@ -116,12 +125,12 @@ public:
             for(size_t y=0;y<k.rows;++y)for(size_t x=0;x<k.cols;++x){
                 auto yy=r+static_cast<int64_t>(y)-static_cast<int64_t>(k.rows/2),xx=c+static_cast<int64_t>(x)-static_cast<int64_t>(k.cols/2);
                 if(yy>=0&&xx>=0&&yy<static_cast<int64_t>(a.rows)&&xx<static_cast<int64_t>(a.cols))
-                    acc=arithmetic(acc,arithmetic(a.cells[static_cast<size_t>(yy)*a.cols+static_cast<size_t>(xx)],k.cells[(k.rows-y-1)*k.cols+k.cols-x-1],"mul"),"add");
+                    acc=arithmetic(acc,arithmetic(a.cells[static_cast<size_t>(yy)*a.cols+static_cast<size_t>(xx)],k.cells[(k.rows-y-1)*k.cols+k.cols-x-1],Arithmetic::Mul),Arithmetic::Add);
             }
             out.cells[i]=acc;
         });set(dest,std::move(out));
     }
-    int64_t sum(const std::string& src)const{int64_t out=0;for(auto x:as<Field>(src).cells)out=arithmetic(out,x,"add");return out;}
+    int64_t sum(const std::string& src)const{int64_t out=0;for(auto x:as<Field>(src).cells)out=arithmetic(out,x,Arithmetic::Add);return out;}
     void float_fill(const std::string& name,size_t r,size_t c,double v){
         if(!r||!c||r>MAX/c||!std::isfinite(v))throw std::runtime_error("invalid float field");
         set(name,FloatField{r,c,std::vector<double>(r*c,v)});

@@ -11,7 +11,7 @@ class LanePool {
     std::atomic<size_t> next{0};
     void drain(size_t index){
         if(index<width)(*action)(index);
-        if(width>active)for(;;){size_t i=next.fetch_add(1,std::memory_order_relaxed);if(i>=width)break;(*action)(i);}
+        if(width>active)for(;;){size_t chunk=std::max<size_t>(1,std::min<size_t>(16,width/(active*8)));size_t i=next.fetch_add(chunk,std::memory_order_relaxed);if(i>=width)break;for(size_t j=i;j<std::min(width,i+chunk);++j)(*action)(j);}
     }
     void worker(size_t index){
         size_t seen=0;std::unique_lock<std::mutex> lock(mutex);
