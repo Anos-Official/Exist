@@ -315,6 +315,13 @@ public:
         if(!it->second.storage.unique())it->second.storage=std::make_shared<std::vector<Id>>(it->second.get());
         it->second.storage->push_back(item);++total;
     }
+    void replace(const std::string& name,size_t index,Id item){
+        auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);
+        if(!e.a.valid(item)||index>=it->second.get().size())throw std::runtime_error("invalid batch replacement");
+        if(it->second.get()[index]==item)return;
+        if(!it->second.storage.unique())it->second.storage=std::make_shared<std::vector<Id>>(it->second.get());
+        (*it->second.storage)[index]=item;
+    }
     void drop(const std::string& name){
         auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);total-=it->second.get().size();values.erase(it);
     }

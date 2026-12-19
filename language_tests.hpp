@@ -16,6 +16,26 @@ void language_tests(){
         check(rejected,"structured EXA rejects malformed or unbounded source");
     }
     {
+        std::istringstream input("repeat 2 { route A is A { run A; } otherwise { run B; } until A is A within 1 { run C; } }");
+        SourceReader reader(input);auto code=reader.read();using Op=SourceInstruction::Op;
+        check(code.size()==14&&code[0].op==Op::Route&&code[0].jump==3&&code[2].jump==2&&code[4].op==Op::Until&&code[4].jump==3&&code[6].jump==-2&&code[7].jump==3&&code[13].jump==-2,"nested control flow uses relocatable jumps");
+    }
+    for(auto backend:{Backend::Native,Backend::Compiled,Backend::Interpreted,Backend::Adaptive}){
+        Arena a;Engine e(a,backend);e.intrinsics=true;
+        auto one=a.atom("I64.1"),zero=a.atom("I64.0"),yes=a.atom("B1.true");
+        auto div=a.term("Compute",{a.atom("div"),one,zero});
+        auto condition=a.term("Compute",{a.atom("ge"),one,zero});
+        auto gate=a.term("Gate",{condition,one,div});
+        auto step=e.step(gate);
+        check(step&&a.show(*step)=="Gate(B1.true, I64.1, Compute(div, I64.1, I64.0))"&&e.normalize(gate)==one,"Gate reduces condition only and never executes rejected branch");
+        bool error=false;try{e.normalize(a.term("Gate",{one,yes,div}));}catch(const std::runtime_error&){error=true;}
+        check(error,"Gate rejects a non-Boolean normal form");
+        e.add(p(a,"Gate",{v(0),v(1),v(2)}),p(a,"Override"));
+        check(e.normalize(gate)==a.atom("Override"),"explicit rewrite takes priority over Gate intrinsic");
+        Batches b(e);b.set("old",{one,zero});auto snap=b.snapshot("old");b.replace("old",0,yes);
+        check(snap.get()[0]==one&&b.get("old")[0]==yes,"batch replacement preserves retained snapshot");
+    }
+    {
         Arena a;Engine e(a,Backend::Adaptive);Slots s{e,{}};Frontier f(s);Batches b(e);DataBank data;Modifiers m(s,f,b,data);f.workers(4);
         e.add(p(a,"Job",{v(0)}),p(a,"Done"));auto input=a.term("Job",{a.atom("X")});
         for(size_t i=0;i<4;++i){b.set("in",std::vector<Id>(50000,input));m.pipeline("in","out");}

@@ -37,6 +37,15 @@ with tempfile.TemporaryDirectory() as tmp:
         "rule A(@x) => B",
         "slot x = A\nexpect x == B",
         "slot x = A\nset missing = @x",
+        "intrinsics on; run Gate(I64.2,A,B)",
+        "until A is B within 2 { slot x = A; }",
+        "route A is A { run A; } otherwise { run B;",
+        "route A is B { run A; } otherwise { route A is A { set missing = A; } }",
+        "batch b = [A]; slot i = I64.-1; batchget b @i into v",
+        "batch b = [A]; batchset b 1 = B",
+        "intrinsics on; run Compute(eq,I64.1,Int(1))",
+        "assert A is Pair($a,$b,$c,$d)",
+        "until A is B within 0 { }",
     ):
         source.write_text(text)
         result=run("--run",source,False)

@@ -1,7 +1,10 @@
 #pragma once
 // EXA source reader: legacy newline statements and structured blocks share
 // one instruction stream, preserving source locations for diagnostics.
-struct SourceInstruction {std::string text;size_t line;};
+struct SourceInstruction {
+    enum class Op {Plain,Route,Until,Jump};
+    std::string text;size_t line;Op op=Op::Plain;std::ptrdiff_t jump=0;
+};
 class SourceReader {
     static constexpr size_t LIMIT=100000,MAX_SOURCE=8*1024*1024,MAX_EXPANDED=32*1024*1024;
     struct Token{std::string text;size_t line;char kind;};
@@ -69,7 +72,7 @@ class SourceReader {
             if(has_block){
                 if(rules)fail(token.line,"nested block inside rules");
                 ++pos;std::istringstream header(token.text);std::string keyword,arg,extra;header>>keyword;
-                size_t repeat=1;bool rule_block=false;
+                size_t repeat=1;bool rule_block=false;bool route=false,until=false;
                 if(keyword=="program"){
                     if(!(header>>arg)||!identifier(arg)||(header>>extra))fail(token.line,"expected program NAME");
                     if(depth)fail(token.line,"program block must be top-level");
@@ -79,11 +82,33 @@ class SourceReader {
                 }else if(keyword=="repeat"){
                     if(!(header>>arg)||(header>>extra)||arg.empty()||arg.find_first_not_of("0123456789")!=std::string::npos)fail(token.line,"expected repeat COUNT");
                     try{size_t used=0;auto value=std::stoull(arg,&used);if(value>LIMIT||used!=arg.size())fail(token.line,"repeat count out of range");repeat=static_cast<size_t>(value);}catch(...){fail(token.line,"repeat count out of range");}
+                }else if(keyword=="route"||keyword=="until"){
+                    route=keyword=="route";until=!route;
+                    if(!(header>>arg))fail(token.line,"missing condition");
                 }else fail(token.line,"unknown block "+keyword);
                 auto body=block(true,rule_block,depth+1);
+                if(route||until){
+                    using Op=SourceInstruction::Op;
+                    size_t start=out.size();
+                    push(out,bytes,{token.text,token.line,route?Op::Route:Op::Until,0});
+                    for(auto& instruction:body)push(out,bytes,std::move(instruction));
+                    if(until){
+                        // Relative jumps stay valid when a surrounding repeat is expanded.
+                        push(out,bytes,{"",token.line,Op::Jump,-static_cast<std::ptrdiff_t>(out.size()-start)});
+                        out[start].jump=static_cast<std::ptrdiff_t>(out.size()-start);
+                    }else if(pos+1<tokens.size()&&tokens[pos].kind=='s'&&tokens[pos].text=="otherwise"&&tokens[pos+1].kind=='{'){
+                        size_t skip=out.size();push(out,bytes,{"",token.line,Op::Jump,0});
+                        out[start].jump=static_cast<std::ptrdiff_t>(out.size()-start);
+                        pos+=2;auto alternative=block(true,false,depth+1);
+                        for(auto& instruction:alternative)push(out,bytes,std::move(instruction));
+                        out[skip].jump=static_cast<std::ptrdiff_t>(out.size()-skip);
+                    }else out[start].jump=static_cast<std::ptrdiff_t>(out.size()-start);
+                    continue;
+                }
                 if(body.size()&&repeat>(LIMIT-out.size())/body.size())fail(token.line,"expanded instruction budget");
                 if(!body.empty())for(size_t i=0;i<repeat;++i)for(const auto& instruction:body)push(out,bytes,instruction);
             }else{
+                if(token.text=="otherwise"||token.text.rfind("route ",0)==0||token.text.rfind("until ",0)==0)fail(token.line,"control statement requires a block");
                 if(rules){std::istringstream first(token.text);std::string word;first>>word;if(word!="rule")token.text="rule "+token.text;}
                 push(out,bytes,{std::move(token.text),token.line});
             }

@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as tmp:
     src=write("typed.exa","intrinsics on\nrule Twice($x) => Compute(mul,$x,I64.2)\nemitcpp \"typed.cpp\"\nemitwasm \"typed.wasm\"\n")
     run(src,"--run",*cap)
     subprocess.run(["g++","-std=c++17","-O2",str(d/"typed.cpp"),"-o",str(d/"typed")],check=True,timeout=60)
-    for term in ("Twice(I64.21)","Compute(add,Int(22),Int(20))","Compute(mul,F64.2.5,F64.2)","Compute(lt,I64.2,I64.3)"):
+    for term in ("Twice(I64.21)","Compute(add,Int(22),Int(20))","Compute(mul,F64.2.5,F64.2)","Compute(lt,I64.2,I64.3)","Compute(ge,I64.3,I64.3)","Compute(ne,Float(2),Float(3))","Gate(Compute(gt,I64.3,I64.1),Twice(I64.21),Compute(div,I64.1,I64.0))","Gate(Bool(false),Compute(div,Int(1),Int(0)),Int(42))"):
         ref=run(write("ref.exa","intrinsics on\nrule Twice($x) => Compute(mul,$x,I64.2)\nrun "+term+"\n"),"--interpret").strip()
         cpp=subprocess.check_output([str(d/"typed"),term],text=True).strip()
         wasm=subprocess.check_output(["node",str(ROOT/"wasm_host.js"),str(d/"typed.wasm"),term],text=True).strip()

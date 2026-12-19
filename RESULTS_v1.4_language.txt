@@ -1,0 +1,64 @@
+PASS: exa_correctness
+PASS: exa_examples_native
+PASS: exa_examples_bytecode
+PASS: exa_examples_interpreted
+PASS: exa_scheduler_native
+PASS: exa_scheduler_bytecode
+PASS: exa_scheduler_interpreted
+PASS: exa_concurrency_native
+PASS: exa_concurrency_bytecode
+PASS: exa_concurrency_interpreted
+PASS: exa_parallel_native
+PASS: exa_parallel_bytecode
+PASS: exa_parallel_interpreted
+PASS: exa_batch_native
+PASS: exa_batch_bytecode
+PASS: exa_batch_interpreted
+PASS: exa_adaptive_policy
+PASS: exa_adaptive_native
+PASS: exa_adaptive_bytecode
+PASS: exa_adaptive_interpreted
+PASS: exa_adaptive_examples
+PASS: exa_adaptive_scheduler
+PASS: exa_adaptive_concurrency
+PASS: exa_adaptive_parallel
+PASS: exa_adaptive_batch
+PASS: exa_feature09_adaptive
+PASS: exa_feature09_native
+PASS: exa_feature09_bytecode
+PASS: exa_feature09_interpreted
+PASS: exa_feature091_native
+PASS: exa_feature091_bytecode
+PASS: exa_feature091_interpret
+PASS: exa_feature091_adaptive
+PASS: exa_feature092_native
+PASS: exa_feature092_bytecode
+PASS: exa_feature092_interpret
+PASS: exa_feature092_adaptive
+PASS: exa_modifiers
+PASS: exa_language
+PASS: exa_concurrent_modifiers
+PASS: exa_gates_adaptive
+PASS: exa_gates_native
+PASS: exa_gates_bytecode
+PASS: exa_gates_interpret
+PASS: structured language and automatic pipeline --run
+PASS: structured language and automatic pipeline --native
+PASS: structured language and automatic pipeline --bytecode
+PASS: structured language and automatic pipeline --interpret
+PASS: all tutorial EXA examples executed together
+PASS: rejected invalid source 'program Bad { slot x = A;'
+PASS: rejected invalid source 'repeat 100001 { run A; }'
+PASS: rejected invalid source 'slot x = @missing'
+PASS: rejected invalid source 'rule A(@x) => B'
+PASS: rejected invalid source 'slot x = A\nexpect x == B'
+PASS: rejected invalid source 'slot x = A\nset missing = @x'
+PASS: rejected invalid source 'intrinsics on; run Gate(I64.2,A,B)'
+PASS: rejected invalid source 'until A is B within 2 { slot x = A; }'
+PASS: rejected invalid source 'route A is A { run A; } otherwise { run B;'
+PASS: rejected invalid source 'route A is B { run A; } otherwise { route A is A { set missing = A; } }'
+PASS: rejected invalid source 'batch b = [A]; slot i = I64.-1; batchget b @i into v'
+PASS: rejected invalid source 'batch b = [A]; batchset b 1 = B'
+PASS: rejected invalid source 'intrinsics on; run Compute(eq,I64.1,Int(1))'
+PASS: rejected invalid source 'assert A is Pair($a,$b,$c,$d)'
+PASS: rejected invalid source 'until A is B within 0 { }'

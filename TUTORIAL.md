@@ -332,7 +332,66 @@ The output names become available after a successful wave.
 Use `pipelinejobs` to check what is pending and `pipelinecancel NAME`
 to remove a queued job.
 
-## 11. Build a complete program
+## 11. Make decisions from computed values
+
+EXA can resolve a transformation and match its answer against a pattern.
+For example, this counts to 100 with ordinary numbers.
+
+```exa
+intrinsics on
+slot total = I64.0
+until Compute(ge, @total, I64.100) is B1.true within 100 {
+    resolve total = Compute(add, @total, I64.1)
+}
+expect total == I64.100
+```
+
+`resolve` evaluates the expression before storing it. The loop checks its
+condition before doing anything; it stops as soon as the condition matches
+the pattern. The number after `within` limits iterations. If the condition
+still does not match when the limit is reached, EXA reports an error.
+
+Choose between two groups of instructions with `route`.
+
+```exa
+route Compute(eq, @total, I64.100) is B1.true {
+    slot outcome = Finished
+} otherwise {
+    slot outcome = Incomplete
+}
+expect outcome == Finished
+```
+
+The pattern can be any structural pattern, not just a Boolean literal.
+`otherwise` is optional. Captures in a pattern only test the match; they
+do not become slots. For a decision inside a transformation, use a Gate.
+
+```exa
+rule Grade($score) => Gate(Compute(ge, $score, I64.50), Pass, Retry)
+resolve grade = Grade(Compute(add, I64.30, I64.25))
+expect grade == Pass
+assert Grade(I64.20) is Retry
+```
+
+A Gate chooses one branch using a Boolean answer. The branch not chosen
+is not evaluated. Use eq, ne, lt, le, gt and ge for numeric comparisons.
+`assert` compares the resolved expression with a structural pattern.
+
+### Work with collection indexes
+
+Indexes start at zero. A slot containing an I64 can be used as an index,
+so you can calculate where to read or replace an item.
+
+```exa
+batch letters = [A, B, C]
+batchsize letters into count
+resolve lastIndex = Compute(sub, @count, I64.1)
+batchset letters @lastIndex = D
+batchget letters @lastIndex into lastLetter
+expect lastLetter == D
+```
+
+## 12. Build a complete program
 
 Try [language.exa](language.exa). It uses rules, structural arithmetic,
 slots, references, assertions, a repeat block and an automatically
@@ -358,6 +417,10 @@ Suggested practice:
 | `program Name { ... }` | Group a program |
 | `rules { ... }` | Group rule declarations |
 | `repeat N { ... }` | Execute a block N times |
+| `route VALUE is PATTERN { ... }` | Execute a block if a resolved value matches |
+| `until VALUE is PATTERN within N { ... }` | Repeat until a resolved match |
+| `Gate(CONDITION, YES, NO)` | Select one continuation |
+| `resolve NAME = VALUE` | Reduce and store |
 | `# comment` | Comment to the end of the line |
 | `;` | Separate statements on one line |
 

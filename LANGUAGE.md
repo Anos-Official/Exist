@@ -1,4 +1,4 @@
-# EXA Language Reference (1.3)
+# EXA Language Reference (1.4)
 EXA is a structural transformation language. Program source consists of
 ordered declarations and commands. It does not require a conventional
 CPU instruction set, register names, or an entry-point function.
@@ -14,7 +14,9 @@ or rule arrow also continues onto the following line.
 
 ```text
 source       = { statement };
-statement    = command | program_block | rule_block | repeat_block;
+statement    = command | program_block | rule_block | repeat_block | route_block | until_block;
+route_block  = "route" value "is" pattern "{" { statement } "}" ["otherwise" "{" { statement } "}"];
+until_block  = "until" value "is" pattern "within" unsigned_integer "{" { statement } "}";
 program_block = "program" identifier "{" { statement } "}";
 rule_block   = "rules" "{" { rewrite [separator] } "}";
 repeat_block = "repeat" unsigned_integer "{" { statement } "}";
@@ -42,7 +44,11 @@ are only permitted in ground values, not rule declarations or search patterns.
 | rule PATTERN => REPLACEMENT | Register ordered transformation |
 | rule PATTERN when $a == $b => REPLACEMENT | Require equality |
 | rule PATTERN when $a is TERM => REPLACEMENT | Require ground pattern |
-| run VALUE | Fully reduce and print |
+| run VALUE [within N] | Fully reduce and print |
+| resolve NAME = VALUE [within N] | Fully reduce and publish into a slot |
+| assert VALUE is PATTERN | Assert a resolved value matches a pattern |
+| route VALUE is PATTERN { ... } [otherwise { ... }] | Select a block by resolved structural match |
+| until VALUE is PATTERN within N { ... } | Repeat until a resolved match, with iteration limit |
 | step VALUE | One rewrite and print |
 | slot NAME = VALUE | Set named structural value |
 | set NAME = VALUE | Update existing slot |
@@ -67,7 +73,9 @@ are only permitted in ground values, not rule declarations or search patterns.
 | pipelinecancel NAME | Cancel a pending pipeline |
 | batchpush NAME VALUE | Append |
 | batchpushslot NAME SLOT | Append named value |
-| batchget NAME INDEX into SLOT | Read item |
+| batchsize NAME into SLOT | Store item count as I64 |
+| batchget NAME INDEX into SLOT | Read item; INDEX is a literal or @slot resolving to I64 |
+| batchset NAME INDEX = VALUE | Replace item without changing retained snapshots |
 | batchshow NAME [LIMIT] | Display |
 | batchdrop NAME | Release batch |
 | spawn NAME = VALUE [on SLOTS] | Cooperative task |
@@ -87,7 +95,19 @@ See [MODIFIERS.md](MODIFIERS.md). `modstats` shows active instances,
 created/retired counts, and per-instance activity. `modtrim` explicitly
 retires idle units without deleting named storage or queued routes.
 
-## Release verification
+## Resolved structural control
+
+See [GATES.md](GATES.md). Conditions are fully normalized before matching
+the pattern; captures are local to the match and do not create variables
+in the block. `until` checks before each iteration, including after the
+last permitted iteration. The body is not a transaction. Loop limits are
+0–100,000; a source file has a 1,000,000 dispatched-instruction limit.
+The default normalization budget is 1,000; `resolve` and `run` accept
+an explicit budget up to 1,000,000. Enable `intrinsics on` for typed
+arithmetic and `Gate(CONDITION, YES, NO)`. Numeric comparisons are
+eq, ne, lt, le, gt, ge; Boolean equality supports eq and ne.
+
+## Previous release verification (1.3)
 
 The release passed 292 native regression checks, 292 simulated Win64 ABI
 checks, 284 native-disabled checks, 50 existing integration checks and
@@ -95,3 +115,9 @@ checks, 284 native-disabled checks, 50 existing integration checks and
 excerpt together, the structured program on all four backends, and rejection
 of invalid source. Actual MSVC/Windows execution remains to be verified.
 Run `python integration12.py PATH_TO_EXA` to reproduce the language checks.
+
+## Release verification (1.4)
+
+309 native, 309 simulated Win64 ABI, 301 native-disabled, 50 integration
+and 64 language checks passed, including all 44 CMake-declared test
+commands run directly and the complete tutorial. See GATES.md.

@@ -1,0 +1,55 @@
+program Gates {
+    intrinsics on;
+    slot number = I64.0;
+    until Compute(ge,@number,I64.100) is B1.true within 100 {
+        resolve number = Compute(add,@number,I64.1);
+    }
+    expect number == I64.100;
+    route Compute(eq,@number,I64.100) is B1.true {
+        slot answer = Reached;
+    } otherwise {
+        slot answer = Failed;
+    }
+    expect answer == Reached;
+    resolve selected = Gate(Compute(lt,I64.10,@number),I64.42,Compute(div,I64.1,I64.0));
+    expect selected == I64.42;
+    rules {
+        Classify($x) => Gate(Compute(lt,$x,I64.10),Small,Large);
+        Transform($x) => Done($x);
+    }
+    resolve classification = Classify(Compute(add,I64.8,I64.5));
+    expect classification == Large;
+    assert Transform(A) is Done($anything);
+    repeat 2 {
+        slot inner = I64.0;
+        until Compute(eq,@inner,I64.3) is B1.true within 3 {
+            resolve inner = Compute(add,@inner,I64.1);
+        }
+        expect inner == I64.3;
+    }
+    route Pair(A,B) is Pair($same,$same) {
+        slot equality = Wrong;
+    } otherwise {
+        slot equality = Different;
+    }
+    expect equality == Different;
+    route B1.false is B1.true { set missing = Error; }
+    until B1.true is B1.true within 0 { set missing = Error; }
+    batch numbers = [A,B,C];
+    batchsize numbers into size;
+    expect size == I64.3;
+    resolve index = Compute(sub,@size,I64.1);
+    pipelinequeue old from numbers into original;
+    batchset numbers @index = D;
+    batchget numbers @index into last;
+    expect last == D;
+    pipelinepump;
+    batchget original @index into older;
+    expect older == C;
+    collect;
+    assert Gate(Bool(false),Compute(div,Int(1),Int(0)),Int(7)) is Int(7);
+}
+module Scoped
+rule Check($x) => Gate(Compute(ge,$x,I64.5),Bool(true),Bool(false))
+resolve local = Check(I64.5)
+expect local == Bool(true)

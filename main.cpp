@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include <memory>
@@ -250,6 +251,7 @@ struct CompiledRule {
 #include "adaptive.hpp"
 enum class Backend {Native,Compiled,Interpreted,Adaptive};
 inline std::optional<Id> typed_intrinsic(Arena&,Id);
+inline std::optional<bool> gate_truth(const Arena&,Id);
 struct Engine {
     Arena& a; Backend backend;bool intrinsics=false,record_traces=false;
     std::unique_ptr<AdaptivePolicy> adaptive;
@@ -589,6 +591,10 @@ struct Engine {
         if(depth>512)throw std::runtime_error("traversal depth budget exhausted");
         if(auto next=rewrite(root))return next;
         Node n=a.nodes.at(root);
+        if(intrinsics&&n.arity==3&&a.labels[n.tag]=="Gate"){
+            if(auto next=step(n.args[0],depth+1)){n.args[0]=*next;return a.make(n.tag,n.args.data(),3);}
+            throw std::runtime_error("Gate condition did not resolve to a Boolean");
+        }
         for(int i=0;i<n.arity;++i)if(auto next=step(n.args[i],depth+1)){
             n.args[i]=*next;return a.make(n.tag,n.args.data(),n.arity);
         }return {};
@@ -1065,14 +1071,19 @@ struct Parser {
     std::string module;const ModuleAccess* access=nullptr;Slots* slots=nullptr;
     Parser(Arena& arena,const std::string& input,const std::string& scope={},const ModuleAccess* visibility=nullptr,Slots* runtime_slots=nullptr):a(arena),line(input),module(scope),access(visibility),slots(runtime_slots){}
     void ws(){while(pos<line.size()&&std::isspace(static_cast<unsigned char>(line[pos])))++pos;}
-    bool eat(const std::string& token){ws();if(line.compare(pos,token.size(),token)==0){pos+=token.size();return true;}return false;}
+    bool eat(const std::string& token){ws();if(line.compare(pos,token.size(),token)==0){
+        if(!token.empty()&&std::isalpha(static_cast<unsigned char>(token.back()))&&pos+token.size()<line.size()){
+            unsigned char c=line[pos+token.size()];if(std::isalnum(c)||c=='_'||c=='.')return false;
+        }
+        pos+=token.size();return true;}return false;}
     std::string name(){ws();size_t start=pos;if(pos+1<line.size()&&line[pos]=='-'&&std::isdigit(static_cast<unsigned char>(line[pos+1])))++pos;while(pos<line.size()&&(std::isalnum(static_cast<unsigned char>(line[pos]))||line[pos]=='_'||line[pos]=='.'||((line[pos]=='-'||line[pos]=='+')&&pos>start&&(line[pos-1]=='.'||line[pos-1]=='e'||line[pos-1]=='E')&&pos+1<line.size()&&std::isdigit(static_cast<unsigned char>(line[pos+1])))))++pos;if(start==pos)throw std::runtime_error("expected symbol");return line.substr(start,pos-start);}
-    Expr expr(unsigned depth=0){if(depth>64)throw std::runtime_error("expression too deep");if(eat("$")){auto n=name();auto r=variables.emplace(n,static_cast<int>(variables.size()));return v(r.first->second);}
-        Expr x{-1,symbol(),{}};if(eat("(")){if(!eat(")")){do{if(x.args.size()>=4)throw std::runtime_error("arity exceeds four");x.args.push_back(expr(depth+1));}while(eat(","));if(!eat(")"))throw std::runtime_error("expected )");}}return x;}
-    Sym symbol(){
+    Expr expr(unsigned depth=0,bool literal=false){if(depth>64)throw std::runtime_error("expression too deep");if(eat("$")){auto n=name();auto r=variables.emplace(n,static_cast<int>(variables.size()));if(variables.size()>16)throw std::runtime_error("too many pattern captures");return v(r.first->second);}
+        Expr x{-1,symbol(literal),{}};if(eat("(")){if(!eat(")")){do{if(x.args.size()>=4)throw std::runtime_error("arity exceeds four");x.args.push_back(expr(depth+1,(a.labels[x.tag]=="Compute"&&x.args.empty())||a.labels[x.tag]=="Bool"));}while(eat(","));if(!eat(")"))throw std::runtime_error("expected )");}}return x;}
+    Sym symbol(bool literal=false){
         auto text=name();
-        static const std::set<std::string> protocol{"Resume","Commit","ResumeTxn","CommitTxn","TxnCons","TxnNil","Yield","Wait","After","Done","Fork","Join","Joined","JoinFailed","World","Expand","Branch","Rank","Pulse","Count","Compute","Int","Float","Bool"};
-        if(!module.empty()&&text.find('.')==std::string::npos&&!protocol.count(text)&&!std::isdigit(static_cast<unsigned char>(text.front()))&&text.front()!='-')text=module+"."+text;
+        static const std::set<std::string> protocol{"Resume","Commit","ResumeTxn","CommitTxn","TxnCons","TxnNil","Yield","Wait","After","Done","Fork","Join","Joined","JoinFailed","World","Expand","Branch","Rank","Pulse","Count","Compute","Int","Float","Bool","Gate"};
+        static const std::set<std::string> builtin_literals{"add","sub","mul","div","eq","ne","lt","le","gt","ge","and","or","xor","true","false"};
+        if(!(literal&&builtin_literals.count(text))&&!module.empty()&&text.find('.')==std::string::npos&&!protocol.count(text)&&!std::isdigit(static_cast<unsigned char>(text.front()))&&text.front()!='-')text=module+"."+text;
         if(access&&!Arena::scalar_name(text))access->check(module,text);
         return a.symbol(text);
     }
@@ -1094,13 +1105,13 @@ struct Parser {
     void end(){ws();if(pos<line.size()&&line[pos]!='#')throw std::runtime_error("unexpected trailing input");}
     // Ground values may share a previously named slot via @name.
     // Pattern parsing remains separate, so a reference cannot enter a rule.
-    Id value(unsigned depth=0){
+    Id value(unsigned depth=0,bool literal=false){
         if(depth>64)throw std::runtime_error("expression too deep");
         if(eat("@")){if(!slots)throw std::runtime_error("slot references unavailable");return slots->get(name());}
         if(eat("$"))throw std::runtime_error("ground value cannot contain pattern variable");
-        auto tag=symbol();std::array<Id,4> args{};size_t n=0;
+        auto tag=symbol(literal);std::array<Id,4> args{};size_t n=0;
         if(eat("(")&&!eat(")")){
-            do{if(n==args.size())throw std::runtime_error("arity exceeds four");args[n++]=value(depth+1);}while(eat(","));
+            do{if(n==args.size())throw std::runtime_error("arity exceeds four");args[n]=value(depth+1,(a.labels[tag]=="Compute"&&n==0)||a.labels[tag]=="Bool");++n;}while(eat(","));
             if(!eat(")"))throw std::runtime_error("expected )");
         }
         return a.make(tag,args.data(),n);
@@ -1123,8 +1134,27 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
       std::string scope;size_t line_number=0;bool autobatch=false;
       std::vector<SourceInstruction> instructions;
       try{SourceReader reader(in);instructions=reader.read();}catch(const std::exception& error){throw std::runtime_error(source.string()+":"+error.what());}
-      for(size_t pc=0;pc<instructions.size();++pc){auto& instruction=instructions[pc];line_number=instruction.line;Parser p(a,instruction.text,scope,&visibility,&slots);
-        try{auto command=p.name();if(command=="module"){scope=p.name();p.end();}
+      std::unordered_map<size_t,size_t> loop_counts;size_t executed=0;
+      for(size_t pc=0;pc<instructions.size();){auto& instruction=instructions[pc];line_number=instruction.line;Parser p(a,instruction.text,scope,&visibility,&slots);
+        try{
+        if(++executed>1000000)throw std::runtime_error("source execution budget exhausted");
+        using Op=SourceInstruction::Op;
+        if(instruction.op==Op::Jump){pc=static_cast<size_t>(static_cast<std::ptrdiff_t>(pc)+instruction.jump);continue;}
+        auto command=p.name();
+        if(instruction.op==Op::Route||instruction.op==Op::Until){
+            auto value=p.value();if(!p.eat("is"))throw std::runtime_error("expected is");
+            auto pattern=p.expr();if(p.variables.size()>16)throw std::runtime_error("too many pattern captures");
+            size_t cap=0;
+            if(instruction.op==Op::Until){if(!p.eat("within"))throw std::runtime_error("expected within ITERATIONS");cap=p.number(100000);}
+            p.end();auto resolved=e.normalize(value);Engine::Bindings bindings;bindings.fill(NONE);
+            bool matches=e.match(pattern,resolved,bindings);
+            if(instruction.op==Op::Until){
+                if(matches){loop_counts.erase(pc);pc+=instruction.jump;}
+                else{auto& iterations=loop_counts[pc];if(iterations>=cap)throw std::runtime_error("until iteration budget exhausted");++iterations;++pc;}
+            }else pc=matches?pc+1:pc+instruction.jump;
+            ext.modifiers.maintenance();continue;
+        }
+        if(command=="module"){scope=p.name();p.end();}
         else if(command=="import"){auto file=p.quoted();p.end();load(source.parent_path()/file);}
         else if(command=="export"||command=="private"){
             if(scope.empty())throw std::runtime_error("module declaration required");
@@ -1161,7 +1191,19 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
             }
             e.add(std::move(lhs),std::move(rhs));frontier.rule_added();
         }
-        else if(command=="run"||command=="step"){auto root=p.value();p.end();auto result=command=="run"?e.normalize(root):e.step(root).value_or(root);std::cout<<a.show(result)<<'\n';}
+        else if(command=="run"||command=="step"){auto root=p.value();size_t budget=1000;if(command=="run"&&p.eat("within"))budget=p.number(1000000);p.end();auto result=command=="run"?e.normalize(root,budget):e.step(root).value_or(root);std::cout<<a.show(result)<<'\n';}
+        else if(command=="resolve"){
+            auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto value=p.value();
+            size_t budget=1000;if(p.eat("within"))budget=p.number(1000000);p.end();
+            slots.set(name,e.normalize(value,budget));
+        }
+        else if(command=="assert"){
+            auto value=p.value();if(!p.eat("is"))throw std::runtime_error("expected is");auto pattern=p.expr();
+            if(p.variables.size()>16)throw std::runtime_error("too many pattern captures");
+            p.end();Engine::Bindings bindings;bindings.fill(NONE);
+            if(!e.match(pattern,e.normalize(value),bindings))throw std::runtime_error("assertion failed");
+            std::cout<<"assert passed\n";
+        }
         else if(command=="expect"){
             auto name=p.name();if(!p.eat("=="))throw std::runtime_error("expected ==");
             auto term=p.value();p.end();if(!a.equal(slots.get(name),term))throw std::runtime_error("expectation failed for "+name);
@@ -1177,7 +1219,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
             auto name=p.name();p.end();std::vector<std::string> names{name};std::vector<Id> roots{slots.get(name)};
             std::set<std::string> used{name};
             while(names.size()<64){
-                if(pc+1>=instructions.size())break;
+                if(pc+1>=instructions.size()||instructions[pc+1].op!=Op::Plain)break;
                 const auto& next=instructions[pc+1].text;
                 bool accepted=false;
                 try{Parser look(a,next,scope,&visibility);if(look.name()=="apply"){auto slot=look.name();look.end();
@@ -1228,11 +1270,20 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
         else if(command=="batchpush"||command=="batchpushslot"){
             auto name=p.name();auto item=command=="batchpush"?p.value():slots.get(p.name());p.end();batches.push(name,item);
         }
-        else if(command=="batchget"){
-            auto name=p.name(),n=p.name();size_t used=0;auto index=std::stoull(n,&used);
-            if(used!=n.size()||index>=batches.get(name).size())throw std::runtime_error("batch index out of range");
-            if(p.name()!="into")throw std::runtime_error("expected into");
-            auto dest=p.name();p.end();slots.set(dest,batches.get(name)[static_cast<size_t>(index)]);
+        else if(command=="batchsize"){
+            auto name=p.name();if(!p.eat("into"))throw std::runtime_error("expected into");auto dest=p.name();p.end();
+            slots.set(dest,a.atom("I64."+std::to_string(batches.get(name).size())));
+        }
+        else if(command=="batchget"||command=="batchset"){
+            auto name=p.name();size_t index;
+            if(p.eat("@")){
+                auto id=e.normalize(slots.get(p.name()));const auto& node=a.nodes[id];const auto& label=a.labels[node.tag];
+                if(node.arity||label.rfind("I64.",0)!=0)throw std::runtime_error("batch index requires I64");
+                auto value=Searches::integer(label.substr(4));if(value<0||uint64_t(value)>=batches.get(name).size())throw std::runtime_error("batch index out of range");index=static_cast<size_t>(value);
+            }else index=p.number(BatchExecutor::MAX_ITEMS);
+            if(index>=batches.get(name).size())throw std::runtime_error("batch index out of range");
+            if(command=="batchset"){if(!p.eat("="))throw std::runtime_error("expected =");auto item=p.value();p.end();batches.replace(name,index,item);}
+            else{if(p.name()!="into")throw std::runtime_error("expected into");auto dest=p.name();p.end();slots.set(dest,batches.get(name)[index]);}
         }
         else if(command=="batchshow"){
             auto name=p.name();size_t limit=32;p.ws();
@@ -1282,7 +1333,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
         else if(command=="tasks"){p.end();for(size_t i=0;i<frontier.tasks.size();++i)if(!frontier.tasks[i].name.empty())std::cout<<frontier.describe(i)<<'\n';}
         else if(ext.command(command,p)){}
         else throw std::runtime_error("unknown EXA command");
-        ext.modifiers.maintenance();}
+        ext.modifiers.maintenance();++pc;}
         catch(const std::exception& error){throw std::runtime_error(source.string()+":"+std::to_string(line_number)+": "+error.what());}
       }
       active.erase(source);loaded.insert(source);

@@ -1,4 +1,6 @@
-# EXA 1.3 — Exchange Architecture (Exist)
+# EXA 1.4 — Exchange Architecture (Exist)
+
+EXA 1.4 adds resolved structural control flow, lazy Gates, bounded numeric loops, explicit normalization, computed batch indexes and snapshot-safe batch replacement. See [GATES.md](GATES.md) and `gates.exa`.
 
 EXA 1.3 adds cooperative Modifier teams and concurrent pipeline waves with shared dispatch, cross-pipeline deduplication and atomic output publication. See [CONCURRENT_PIPELINES.md](CONCURRENT_PIPELINES.md) and run `modifier_concurrent.exa`.
 

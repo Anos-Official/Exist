@@ -1,0 +1,16 @@
+expect number passed
+expect answer passed
+expect selected passed
+expect classification passed
+assert passed
+expect inner passed
+expect inner passed
+expect equality passed
+expect size passed
+expect last passed
+pipelines completed=1
+batch items=3 unique=3 matched=0 tiles=0 native_calls=0 new_native_chunks=0
+expect older passed
+reclaimed 231 nodes; live 348
+assert passed
+expect local passed

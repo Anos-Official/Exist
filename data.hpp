@@ -62,7 +62,7 @@ public:
     }
     void drop(const std::string& n){if(!values.erase(n))throw std::runtime_error("unknown data");}
     enum class Arithmetic {Add,Sub,Mul,Div};
-    static Arithmetic arithmetic_op(const std::string& op){
+    static Arithmetic arithmetic_op(std::string_view op){
         if(op=="add")return Arithmetic::Add;
         if(op=="sub")return Arithmetic::Sub;
         if(op=="mul")return Arithmetic::Mul;
@@ -80,7 +80,7 @@ public:
         if(op==Arithmetic::Div){if(!b||(a==L::min()&&b==-1))throw std::runtime_error("integer division error");return a/b;}
         throw std::runtime_error("unknown arithmetic operation");
     }
-    static int64_t arithmetic(int64_t a,int64_t b,const std::string& op){return arithmetic(a,b,arithmetic_op(op));}
+    static int64_t arithmetic(int64_t a,int64_t b,std::string_view op){return arithmetic(a,b,arithmetic_op(op));}
     void compute(const std::string& dest,const std::string& op,const std::string& x,const std::string& y){
         auto a=get(x),b=get(y);
         if(auto i=std::get_if<int64_t>(&a->data)){set(dest,arithmetic(*i,std::get<int64_t>(b->data),op));return;}
