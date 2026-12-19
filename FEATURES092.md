@@ -1,5 +1,7 @@
 # EXA 0.9.2 — feature-release finish
 
+> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
+
 This release expands the remaining areas of FEATURES091.md. All ordinary
 controller features remain backward compatible by default. Optional paths
 are explicit where they change resource behavior. This is a software research

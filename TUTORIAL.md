@@ -1,5 +1,7 @@
 # Learn EXA
 
+> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This tutorial is a learning path; the reference covers every command.
+
 EXA is a language for describing **what a piece of information becomes**.
 Instead of starting with an instruction such as "move a register" or
 "jump to an address", you describe a form of information and the rule

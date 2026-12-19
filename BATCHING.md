@@ -1,5 +1,7 @@
 # EXA v0.7 — bulk structural batches
 
+> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
+
 > v0.8: use `--native` to force the original native backend; `--run` now enables [adaptive execution](ADAPTIVE.md).
 
 A batch is a named flat array of immutable structural root handles, with no

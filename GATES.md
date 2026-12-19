@@ -1,5 +1,7 @@
 # EXA 1.4 — Resolved structural control
 
+> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
+
 The condition is a transformation whose result is matched against a
 structural requirement, rather than a CPU comparison flag.
 

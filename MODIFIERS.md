@@ -1,4 +1,6 @@
 # EXA 1.3 — Modifiers
+
+> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
 The adaptive controller can provision four local specialized execution units.
 They are not external adapters, do not require host capabilities, and cannot
 publish outside the controller's existing slot/batch/data boundaries.

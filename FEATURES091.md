@@ -1,5 +1,7 @@
 # EXA 0.9.1 — feature-freeze follow-up
 
+> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
+
 This update extends v0.9 without changing existing script semantics by default.
 See `feature091.exa` and `integration091.py`.
 

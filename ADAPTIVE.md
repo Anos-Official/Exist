@@ -1,5 +1,7 @@
 # EXA v0.8 — adaptive controller
 
+> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
+
 `--run file.exa` and `--adaptive file.exa` select the adaptive controller.
 `--native`, `--bytecode`, and `--interpret` preserve explicit policy overrides.
 `workers N` sets the maximum lane count (1–8), not a requirement to use

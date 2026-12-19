@@ -1,0 +1,23 @@
+PASS: all 164 commands and 5 block forms documented
+PASS: 15 reference examples (--run)
+PASS: numeric forms, boxed/packed comparisons and contextual names (--run)
+PASS: module example (--run)
+PASS: 15 reference examples (--native)
+PASS: numeric forms, boxed/packed comparisons and contextual names (--native)
+PASS: module example (--native)
+PASS: 15 reference examples (--bytecode)
+PASS: numeric forms, boxed/packed comparisons and contextual names (--bytecode)
+PASS: module example (--bytecode)
+PASS: 15 reference examples (--interpret)
+PASS: numeric forms, boxed/packed comparisons and contextual names (--interpret)
+PASS: module example (--interpret)
+PASS: rejected 'run F64.notANumber'
+PASS: rejected 'run Float(+1)'
+PASS: rejected 'run "hello"'
+PASS: rejected 'intrinsics on; run Compute(mod,I64.10,I64.3)'
+PASS: rejected 'intrinsics on; run Compute(eq,I64.1,Int(1))'
+PASS: rejected 'rule Forever => Forever; run Forever within 10'
+PASS: rejected 'rule A => B; run A within 1'
+PASS: rejected 'intrinsics on; run Gate(I64.2,A,B)'
+PASS: rejected 'data d = int 1; modwork data d into o'
+PASS: rule image save and sandbox normalization
