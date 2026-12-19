@@ -1,0 +1,26 @@
+# Strand: one controller commits independent worker proposals in FIFO order.
+workers 4
+rule Resume(Work, $value) => Commit(Done($value), Wrapped($value))
+slot left = A
+slot right = B
+thread alpha = Work on left
+thread beta = Work on right
+thread gamma = Work on left
+pump 10
+show left
+show right
+frontier
+tasks
+
+# Depth: follow the first branch satisfying a structural pattern.
+slot tree = Tree(Left(Dead, Need(X, X)), Need(Y, Y))
+depthslot tree until Need($x, $x)
+depthslot tree until Need($x, $x) => Fixed($x)
+show tree
+depthslot tree until Missing within 2
+depthslot tree until Missing levels 0
+
+# A branch can be computed by a rewrite rather than stored in the tree.
+rule Expand(Start) => Branch(DeadEnd, Middle)
+rule Expand(Middle) => Branch(Target(Value))
+depth Start until Target($value) expand within 20 levels 8

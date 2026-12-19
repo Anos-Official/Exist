@@ -15,7 +15,7 @@ struct Frontier {
     struct Task {
         std::string name;Id continuation=NONE;std::vector<std::string> slots;
         TaskState state=TaskState::Ready;bool unmatched=false;uint64_t due=0,ticket=0;
-        std::string error;
+        std::string error;bool threaded=false;
     };
     struct Timer {
         uint64_t due,ticket;TaskId id;
@@ -23,7 +23,7 @@ struct Frontier {
             return due!=other.due?due>other.due:ticket>other.ticket;
         }
     };
-    struct Stats {uint64_t attempts=0,commits=0,parks=0,wakes=0,watch_checks=0,faults=0;};
+    struct Stats {uint64_t attempts=0,commits=0,parks=0,wakes=0,watch_checks=0,faults=0,waves=0,parallel_turns=0,max_width=0,conflicts=0;};
     struct Pump {size_t turns;uint64_t tick;bool idle;};
     Slots& slots;Engine& e;Arena& a;WakeMode mode;
     Sym resume,commit,yield,wait,after,done,fork_tag;
@@ -34,6 +34,8 @@ struct Frontier {
     std::unordered_map<std::string,std::set<TaskId>> watchers;
     std::priority_queue<Timer> timers;
     uint64_t tick=0,ticket=0,fork_serial=0;Stats stats;
+    size_t worker_limit=2;std::unique_ptr<StrandPool> strand_pool;
+    void workers(size_t n){if(n<1||n>8)throw std::runtime_error("workers must be 1..8");strand_pool.reset();worker_limit=n;}
     explicit Frontier(Slots& systems,WakeMode m=WakeMode::Indexed):
         slots(systems),e(systems.e),a(e.a),mode(m),resume(a.symbol("Resume")),
         commit(a.symbol("Commit")),yield(a.symbol("Yield")),wait(a.symbol("Wait")),
@@ -46,12 +48,12 @@ struct Frontier {
     TaskId lookup(const std::string& name)const{
         auto found=names.find(name);if(found==names.end())throw std::runtime_error("unknown task "+name);return found->second;
     }
-    TaskId spawn(std::string name,Id continuation,std::vector<std::string> deps={}){
+    TaskId spawn(std::string name,Id continuation,std::vector<std::string> deps={},bool threaded=false){
         if(tasks.size()>=MAX_TASKS)throw std::runtime_error("task budget exhausted");
         if(names.count(name))throw std::runtime_error("duplicate task "+name);
         if(!a.valid(continuation)||deps.size()>3)throw std::runtime_error("invalid task continuation/dependencies");
         for(size_t i=0;i<deps.size();++i){slots.get(deps[i]);for(size_t j=0;j<i;++j)if(deps[j]==deps[i])throw std::runtime_error("duplicate task dependency");}
-        TaskId id=tasks.size();tasks.push_back({std::move(name),continuation,std::move(deps),TaskState::Ready,false,0,0,{}});
+        TaskId id=tasks.size();tasks.push_back({std::move(name),continuation,std::move(deps),TaskState::Ready,false,0,0,{},threaded});
         names.emplace(tasks.back().name,id);ready.push_back(id);return id;
     }
     void park(TaskId id,bool unmatched){
@@ -137,12 +139,16 @@ struct Frontier {
             result=result*10+static_cast<unsigned>(c-'0');if(result>1000000000ull)throw std::runtime_error("After delay exceeds limit");}
         return result;
     }
-    void turn(TaskId id){
-        auto& t=tasks[id];t.state=TaskState::Running;++stats.attempts;
-        try{
-            std::array<Id,4> input{};input[0]=t.continuation;
-            for(size_t i=0;i<t.slots.size();++i)input[i+1]=slots.get(t.slots[i]);
-            auto output=e.project(resume,input.data(),t.slots.size()+1,commit,t.slots.size()+1);
+    void fault(TaskId id,const std::exception& error){
+            // Invalid rules or directives fault only their task. The normal
+            // validation path rejects before changing any declared slot.
+            // A resource failure after publication is outside logical rollback;
+            // do not leave a faulted task registered in the wait index.
+            if(tasks[id].state==TaskState::Waiting)unpark(id);
+            tasks[id].state=TaskState::Faulted;tasks[id].error=error.what();++stats.faults;
+    }
+    void finish_turn(TaskId id,const std::optional<std::array<Id,4>>& output){
+        auto& t=tasks[id];
             if(!output){park(id,true);return;}
             Node control=a.nodes[(*output)[0]];
             // Validate the complete continuation directive BEFORE any publication.
@@ -166,15 +172,52 @@ struct Frontier {
             if(next==TaskState::Ready)enqueue(id);
             else if(next==TaskState::Waiting)park(id,false);
             else if(next==TaskState::Sleeping){t.due=due;t.ticket=++ticket;timers.push({due,t.ticket,id});}
-            if(child!=NONE)spawn(std::move(child_name),child,std::move(child_slots));
-        }catch(const std::exception& error){
-            // Invalid rules or directives fault only their task. The normal
-            // validation path rejects before changing any declared slot.
-            // A resource failure after publication is outside logical rollback;
-            // do not leave a faulted task registered in the wait index.
-            if(tasks[id].state==TaskState::Waiting)unpark(id);
-            tasks[id].state=TaskState::Faulted;tasks[id].error=error.what();++stats.faults;
+            if(child!=NONE)spawn(std::move(child_name),child,std::move(child_slots),t.threaded);
+    }
+    StrandJob input_for(TaskId id)const{
+        const auto& t=tasks[id];StrandJob job;job.count=t.slots.size()+1;
+        job.input[0]=t.continuation;
+        for(size_t i=0;i<t.slots.size();++i)job.input[i+1]=slots.get(t.slots[i]);
+        return job;
+    }
+    void turn(TaskId id){
+        tasks[id].state=TaskState::Running;++stats.attempts;
+        try{auto job=input_for(id);finish_turn(id,e.project(resume,job.input.data(),job.count,commit,job.count));}
+        catch(const std::exception& error){fault(id,error);}
+    }
+    bool eligible(TaskId id)const{
+        const auto& t=tasks[id];
+        if(t.state!=TaskState::Ready||!t.threaded||!e.wildcards.empty()||e.backend==Backend::Interpreted)return false;
+        auto count=t.slots.size()+1;auto bucket=e.lookup(resume,count);
+        if(bucket)for(auto i:*bucket)if(!e.code[i].projectable(commit,count))return false;
+        return true;
+    }
+    size_t wave(size_t budget){
+        if(worker_limit<2||budget<2||!eligible(ready.front()))return 0;
+        std::vector<TaskId> ids;
+        std::set<std::string> used;
+        for(auto id:ready){
+            if(ids.size()>=worker_limit||ids.size()>=budget||!eligible(id))break;
+            const auto& deps=tasks[id].slots;
+            bool conflict=false;for(const auto& name:deps)if(used.count(name)){conflict=true;break;}
+            if(conflict){++stats.conflicts;break;}
+            used.insert(deps.begin(),deps.end());ids.push_back(id);
         }
+        if(ids.size()<2)return 0;
+        if(ids.size()>std::numeric_limits<uint64_t>::max()-tick)throw std::runtime_error("logical clock exhausted");
+        std::vector<StrandJob> jobs;jobs.reserve(ids.size());
+        for(auto id:ids)jobs.push_back(input_for(id));
+        if(!strand_pool)strand_pool=std::make_unique<StrandPool>(e,resume,worker_limit);
+        strand_pool->run(jobs);
+        for(size_t i=0;i<ids.size();++i)ready.pop_front();
+        ++stats.waves;stats.parallel_turns+=ids.size();stats.max_width=std::max<uint64_t>(stats.max_width,ids.size());
+        for(size_t i=0;i<ids.size();++i){
+            auto id=ids[i];++tick;tasks[id].state=TaskState::Running;++stats.attempts;
+            try{finish_turn(id,jobs[i].proposal.publish(a));}
+            catch(const std::exception& error){fault(id,error);}
+            release_timers();
+        }
+        return ids.size();
     }
     Pump pump(size_t budget){
         size_t turns=0;
@@ -185,6 +228,7 @@ struct Frontier {
                 tick=std::max(tick,timers.top().due);release_timers();clean_ready();
                 if(ready.empty())break;
             }
+            if(auto count=wave(budget-turns)){turns+=count;continue;}
             auto id=ready.front();ready.pop_front();
             if(tick==std::numeric_limits<uint64_t>::max())throw std::runtime_error("logical clock exhausted");
             ++tick;++turns;turn(id);
@@ -204,7 +248,9 @@ struct Frontier {
             " done="+std::to_string(count[4])+" cancelled="+std::to_string(count[5])+
             " faulted="+std::to_string(count[6])+" attempts="+std::to_string(stats.attempts)+
             " commits="+std::to_string(stats.commits)+" wakes="+std::to_string(stats.wakes)+
-            " watcher_visits="+std::to_string(stats.watch_checks);
+            " watcher_visits="+std::to_string(stats.watch_checks)+" waves="+std::to_string(stats.waves)+
+            " parallel_turns="+std::to_string(stats.parallel_turns)+" max_width="+std::to_string(stats.max_width)+
+            " conflicts="+std::to_string(stats.conflicts);
     }
     std::string describe(TaskId id)const{
         const auto& t=tasks.at(id);std::string result=t.name+" "+task_state_name(t.state);

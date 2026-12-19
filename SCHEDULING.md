@@ -1,5 +1,7 @@
 # Frontier: continuation-driven scheduling for EXA
 
+> v0.5 extends this v0.4 cooperative model with [Strands and Depth](CONCURRENCY_DEPTH.md). Statements below about absence of OS threads describe the original scheduler.
+
 ## Core idea
 
 EXA does not suspend a machine stack or save an instruction pointer. A coroutine is a named **continuation structure** and an ordered list of system-slot addresses. The controller constructs a virtual Resume record from those inputs. An ordinary EXA rule either produces a valid Commit record, or has no match.

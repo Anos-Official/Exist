@@ -21,6 +21,9 @@
 #include <set>
 #include <queue>
 #include <limits>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
 using Id=uint32_t; using Sym=uint32_t;
 constexpr Id NONE=UINT32_MAX;
 constexpr Sym TAG_FREE=(1u<<29)-1;
@@ -133,7 +136,7 @@ struct CompiledRule {
         };
         match(match,rule.before,0);c.result=build(build,rule.after);return c;
     }
-    bool match_from(Arena& a,std::array<Id,MAX_REGS>& regs,size_t start)const{
+    bool match_from(const Arena& a,std::array<Id,MAX_REGS>& regs,size_t start)const{
         for(size_t i=start;i<tests.size();++i){const auto& t=tests[i];
             if(t.op==MatchOp::Equal){if(!a.equal(regs[t.src],regs[t.other]))return false;continue;}
             const Node& n=a.nodes[regs[t.src]];
@@ -423,7 +426,9 @@ struct Slots {
     }
     size_t collect(std::vector<Id> roots={}){for(const auto& entry:values)roots.push_back(entry.second);return e.a.collect(roots);}
 };
+#include "strand.hpp"
 #include "scheduler.hpp"
+#include "depth.hpp"
 void check(bool ok,const char* name){if(!ok)throw std::runtime_error(std::string("FAIL: ")+name);std::cout<<"PASS: "<<name<<'\n';}
 // Compile a Turing transition. The two lists store nearest cells first.
 void transition(Engine& e,const std::string& q,const std::string& read,const std::string& next,const std::string& write,char direction){
@@ -675,6 +680,7 @@ void chain_benchmark(size_t repeats){
     report_samples("EXA bytecode",bytecode);report_samples("EXA fused",fused);std::cout<<"Logical fused steps: "<<e.fused_steps<<'\n';
 }
 #include "scheduler_tests.hpp"
+#include "concurrency_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct Parser {
     Arena& a; const std::string& line; size_t pos=0;
@@ -697,13 +703,39 @@ void run_file(const std::string& path,Backend backend=Backend::Native){
         else if(command=="slot"){auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto expression=p.expr();p.end();slots.set(name,p.ground(expression));}
         else if(command=="apply"||command=="reduce"||command=="show"){auto name=p.name();p.end();if(command=="apply")slots.apply(name);else if(command=="reduce")slots.reduce(name);std::cout<<a.show(slots.get(name))<<'\n';}
         else if(command=="exchange"){auto first=p.name(),second=p.name();p.end();std::cout<<(slots.exchange(first,second)?"committed":"no match")<<'\n';}
-        else if(command=="spawn"){
+        else if(command=="spawn"||command=="thread"){
             auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto expression=p.expr();std::vector<std::string> deps;
             p.ws();if(p.pos<p.line.size()&&p.line[p.pos]!='#'){
                 if(p.name()!="on")throw std::runtime_error("expected on");
                 do{deps.push_back(p.name());}while(p.eat(","));
             }
-            p.end();frontier.spawn(name,p.ground(expression),std::move(deps));
+            p.end();frontier.spawn(name,p.ground(expression),std::move(deps),command=="thread");
+        }
+        else if(command=="workers"){
+            auto value=p.name();size_t used=0;auto count=std::stoull(value,&used);
+            if(used!=value.size()||count<1||count>8)throw std::runtime_error("workers must be 1..8");
+            p.end();frontier.workers(static_cast<size_t>(count));
+        }
+        else if(command=="depth"||command=="depthslot"){
+            Depth depth(e);std::string name;Id root=NONE;
+            if(command=="depthslot")name=p.name();else root=p.ground(p.expr());
+            if(p.name()!="until")throw std::runtime_error("expected until");
+            auto goal=p.expr();std::optional<Expr> replacement;
+            if(p.eat("=>"))replacement=p.expr();
+            bool expand=false;size_t budget=1000,levels=512;
+            auto number=[&](size_t maximum){auto value=p.name();size_t used=0;auto n=std::stoull(value,&used);if(used!=value.size()||n>maximum)throw std::runtime_error("invalid depth limit");return static_cast<size_t>(n);};
+            for(;;){p.ws();if(p.pos==p.line.size()||p.line[p.pos]=='#')break;
+                auto option=p.name();
+                if(option=="expand")expand=true;
+                else if(option=="within")budget=number(1000000);
+                else if(option=="levels")levels=number(512);
+                else throw std::runtime_error("unknown depth option");
+            }
+            p.end();
+            if(replacement&&(command!="depthslot"||expand))throw std::runtime_error("depth replacement requires structural depthslot");
+            if(command=="depthslot")root=slots.get(name);
+            auto result=replacement?depth.edit(slots,name,goal,*replacement,budget,levels):depth.search(root,goal,expand,budget,levels);
+            std::cout<<depth.describe(result)<<'\n';
         }
         else if(command=="pump"){
             p.ws();size_t budget=1000;
@@ -727,6 +759,6 @@ void run_file(const std::string& path,Backend backend=Backend::Native){
 int main(int argc,char** argv){try{
     if(argc==3&&(std::string(argv[1])=="--run"||std::string(argv[1])=="--interpret"||std::string(argv[1])=="--bytecode")){run_file(argv[2],std::string(argv[1])=="--run"?Backend::Native:std::string(argv[1])=="--bytecode"?Backend::Compiled:Backend::Interpreted);return 0;}
     if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--bytecode file|--interpret file]");
-    demos();differential_tests();performance_tests();scheduler_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
-    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);
+    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -1,5 +1,7 @@
 Environment: hosted Linux x86_64; g++ (Debian 14.2.0-19) 14.2.0
-Build flags: -std=c++17 -O3 -Wall -Wextra -Wpedantic
+Build flags: -std=c++17 -O3 -pthread -Wall -Wextra -Wpedantic
+All nine example/backend combinations ran successfully; Windows and CMake not tested in this environment.
+ASan/UBSan portable backend: 77 checks passed; leak detection disabled because hosted environment rejects LSan tracing.
 PASS: structural addition (2 + 1 = 3)
 PASS: repeated variables enforce equality
 PASS: reject unbound replacement variable
@@ -69,74 +71,74 @@ PASS: GC retains completed coroutine result
 PASS: bounded pump yields control even for infinite coroutine
 PASS: scheduled turns execute generated grouped native code
 PASS: frontier scheduler scan/indexed and backend equivalence
+PASS: Strand four real worker lanes prepare one wave
+PASS: Strand staged output remapping
+PASS: Strand faults and unmatched continuations isolated
+PASS: Strand roots survive collection
+PASS: Strand serial and parallel agree through conflicts, timers, fork, GC and pump budgets
+PASS: Strand wildcard uses ordered serial fallback
+PASS: Depth follows first matching branch and repeated variables
+PASS: Depth tests root first
+PASS: Depth visit and level limits
+PASS: Depth exhausted distinct from limits
+PASS: Depth failed edit leaves slot unchanged
+PASS: Depth edits only selected occurrence and wakes dependent coroutine
+PASS: Depth rejects unbound replacement
+PASS: Depth rule-generated branches backtrack after dead end
+PASS: Depth cyclic expansion bounded
 PASS: compiled kernel agrees for all 8 inputs
 
 Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms
-Input and root construction excluded; rule load/compile: 4.428 us; specialization setup: 1.581 us
+Input and root construction excluded; rule load/compile: 4.656 us; specialization setup: 1.682 us
 Checksum: 625990; node size: 20 bytes; arena nodes: 10
-        EXA interpreted median=52.269 min=50.373 max=53.361
-           EXA bytecode median=43.582 min=42.892 max=53.284
-         EXA native JIT median=46.264 min=45.192 max=50.993
-  EXA adaptive dispatch median=30.026 min=29.098 max=32.301
-        EXA specialized median=0.328 min=0.328 max=0.359
-       Native C++ logic median=0.203 min=0.184 max=0.258
-         Native C++ LUT median=0.434 min=0.417 max=0.506
+        EXA interpreted median=47.929 min=47.737 max=48.830
+           EXA bytecode median=40.907 min=40.318 max=41.978
+         EXA native JIT median=45.954 min=45.497 max=50.858
+  EXA adaptive dispatch median=28.974 min=28.458 max=31.753
+        EXA specialized median=0.337 min=0.337 max=0.392
+       Native C++ logic median=0.190 min=0.188 max=0.742
+         Native C++ LUT median=0.462 min=0.429 max=0.946
 Native generated functions: 8; code bytes: 1736; native calls: 7999496; proven constant hits: 8000008
 
 Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms
 Same push/pop sequence and rolling checksum; term construction, adaptive compilation and periodic GC included.
 Checksum: 12992634988944284953
-   EXA interpreted + GC median=12.579 min=11.883 max=13.546
-    setup median=24.837 us; arena slots=2626; live=1700; slot storage=52520 bytes
-      EXA bytecode + GC median=9.316 min=8.963 max=10.738
-    setup median=24.346 us; arena slots=2626; live=1700; slot storage=52520 bytes
-     EXA bytecode no GC median=11.654 min=11.298 max=12.347
-    setup median=21.963 us; arena slots=250011; live=250011; slot storage=5000220 bytes
-        EXA native + GC median=8.411 min=8.287 max=8.705
-    setup median=24.416 us; arena slots=2128; live=1241; slot storage=42560 bytes; native functions=2; code bytes=588; native calls=99874; hot record hits=59482; grouped calls=0
- EXA projected bytecode median=6.133 min=5.886 max=6.593
-    setup median=23.490 us; arena slots=578; live=356; slot storage=11560 bytes
-   EXA projected native median=3.865 min=3.706 max=4.067
-    setup median=22.409 us; arena slots=379; live=175; slot storage=7580 bytes; native functions=1; code bytes=548; native calls=99937; hot record hits=22618; grouped calls=99937
-       Native C++ stack median=0.443 min=0.413 max=0.499
-    setup median=0.045 us
+   EXA interpreted + GC median=11.375 min=11.203 max=13.420
+    setup median=21.216 us; arena slots=2626; live=1700; slot storage=52520 bytes
+      EXA bytecode + GC median=8.821 min=8.676 max=10.011
+    setup median=21.776 us; arena slots=2626; live=1700; slot storage=52520 bytes
+     EXA bytecode no GC median=11.058 min=10.616 max=15.089
+    setup median=20.454 us; arena slots=250011; live=250011; slot storage=5000220 bytes
+        EXA native + GC median=8.083 min=7.935 max=11.108
+    setup median=22.315 us; arena slots=2128; live=1241; slot storage=42560 bytes; native functions=2; code bytes=588; native calls=99874; hot record hits=59482; grouped calls=0
+ EXA projected bytecode median=5.821 min=5.705 max=9.185
+    setup median=20.839 us; arena slots=578; live=356; slot storage=11560 bytes
+   EXA projected native median=3.565 min=3.463 max=3.778
+    setup median=21.915 us; arena slots=379; live=175; slot storage=7580 bytes; native functions=1; code bytes=548; native calls=99937; hot record hits=22618; grouped calls=99937
+       Native C++ stack median=0.434 min=0.406 max=0.474
+    setup median=0.044 us
 
 Chain benchmark: 20000 normalizations of a 32-rule terminating chain, hot cache
-           EXA bytecode median=20.549 min=20.114 max=22.207
-              EXA fused median=0.117 min=0.116 max=0.201
+           EXA bytecode median=20.666 min=20.284 max=22.278
+              EXA fused median=0.116 min=0.114 max=0.169
 Logical fused steps: 5120000
 
 Frontier benchmark: 2048 parked continuations, 256 publications (sparse), seven runs, ms
-       Full waiter scan median=3.326 min=3.138 max=3.781
-    setup median=0.777 ms; watcher visits=491648; actual turns=256; wakes=256; checksum=32896
-       Indexed frontier median=0.082 min=0.076 max=0.139
-    setup median=0.972 ms; watcher visits=256; actual turns=256; wakes=256; checksum=32896
+       Full waiter scan median=3.031 min=2.917 max=3.450
+    setup median=0.802 ms; watcher visits=491648; actual turns=256; wakes=256; checksum=32896
+       Indexed frontier median=0.082 min=0.078 max=0.111
+    setup median=0.973 ms; watcher visits=256; actual turns=256; wakes=256; checksum=32896
 
 Frontier benchmark: 2048 parked continuations, 1 publications (dense), seven runs, ms
-       Full waiter scan median=0.254 min=0.234 max=0.283
-    setup median=0.476 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
-       Indexed frontier median=0.275 min=0.273 max=0.300
-    setup median=0.608 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
+       Full waiter scan median=0.248 min=0.245 max=0.261
+    setup median=0.495 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
+       Indexed frontier median=0.280 min=0.276 max=0.322
+    setup median=0.616 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
 
-Scheduler example (adaptive native backend):
-pump turns=1 tick=1 pending
-receiver waiting Receive
-pump turns=1 tick=2 pending
-producer sleeping Send due=5
-reclaimed 1 nodes; live 8
-pump turns=2 tick=7 idle
-receiver done Hello
-producer done Sent
-Empty
-Cons(Hello, Nil)
-pump turns=3 tick=10 idle
-family done ParentResult
-family.1 done ChildResult
-pump turns=3 tick=13 pending
-spinner ready Spin
-cancelled
-spinner cancelled
-reclaimed 9 nodes; live 15
-frontier tick=13 ready=0 waiting=0 sleeping=0 done=3 cancelled=1 faulted=0 attempts=10 commits=9 wakes=2 watcher_visits=1
-
-Validation: portable native-disabled build and ASan/UBSan passed, leak detection disabled. Existing and scheduler CLI examples agree across adaptive, bytecode and interpreter after excluding collection counts. Windows build not exercised for v0.4.
+Strand benchmark: 128 independent deep structural comparisons; 7 runs, ms, includes worker startup
+            1 worker(s) median=17.559 min=17.360 max=18.014
+    waves=0; checksum=8256
+            2 worker(s) median=12.284 min=11.337 max=19.185
+    waves=64; checksum=8256
+            4 worker(s) median=10.508 min=9.016 max=11.059
+    waves=32; checksum=8256
