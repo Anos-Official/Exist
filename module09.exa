@@ -1,0 +1,2 @@
+module Math
+rule Wrap($x) => Box($x)

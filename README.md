@@ -1,4 +1,6 @@
-# EXA 0.8 — Exchange Architecture (Exist)
+# EXA 0.9 — Exchange Architecture (Exist)
+
+EXA 0.9 expands the controller with guarded native traces, versioned branches, generational collection, Flow/Fold, resumable searches, typed Fields, groups, channels, modules, verified portable rule images, and capability-gated host adapters. See [FEATURES09.md](FEATURES09.md) for usage and the remaining feature-freeze requirements. Run `feature09.exa`.
 
 EXA 0.8 introduces the adaptive controller: rule-proven specialization, hotness-based scalar tiering, and observed-cost selection of batch/Strand/Depth execution widths. See [ADAPTIVE.md](ADAPTIVE.md) and run `adaptive.exa`.
 

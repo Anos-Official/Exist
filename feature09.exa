@@ -1,0 +1,89 @@
+# Core v0.9 feature integration.
+import "module09.exa"
+import "module09.exa"
+step Math.Wrap(Value)
+workers 4
+rule First($x) => Second($x)
+rule Second($x) => Third(Box($x))
+tracecompile First(A)
+run First(A)
+journal proof First(A) 10
+replay proof
+slot input = A
+slot other = Old
+branch alternative on input, other
+branchset alternative input = B
+branchset alternative other = New
+merge alternative
+show input
+show other
+rule Left($x) => L($x)
+rule Right($x) => R($x)
+rule Combine($x, $y) => Pair($x, $y)
+flowinput source on input
+flownode left = Left on source
+flownode right = Right on source
+flownode target = Combine on left,right
+flowrun target into result
+flowrun target
+slot input = C
+flowrun target
+rule CombineList($x, $y) => Pair($x, $y)
+batch values = [X,Y,Z]
+fold values using CombineList from Seed into folded
+show folded
+search finder = Tree(Deep(Hit(A)), Hit(B)) until Hit($x) bfs
+searchpump finder 2
+searchpump finder 10
+searchget finder into found
+show found
+searchpump finder 10
+searchcancel finder
+data x = int 5
+data y = int 7
+dataop product mul x y
+datashow product
+record info value=product
+recordget info value saved
+field grid 3 3 1
+fieldstencil grid neighbors
+fieldsum neighbors total
+datashow total
+fieldmap grid grid mul 3
+datashow grid
+channel mail 2 on mailbox
+send mail Packet(A)
+send mail Packet(B)
+send mail Packet(C)
+collectminor
+recv mail into message
+show message
+pulse appeared Event(A)
+show appeared
+rule Resume(Work) => Commit(Done(Okay))
+spawn low = Work
+spawn high = Work
+priority high 30
+taskgroup high work
+taskgroup low work
+pump 1
+join high into done
+show done
+groupcancel work
+groupdone work
+pin keep Box(A)
+region region1 Box(B)
+collect
+unpin keep
+release region1
+collectminor
+analyze
+profile
+field a 2 2 2
+field b 2 2 3
+fieldmatmul a b productMatrix
+fieldsum productMatrix resultSum
+datashow resultSum
+data raw = buffer "ABC"
+hostcall reverse raw reversed
+datashow reversed

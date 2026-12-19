@@ -1,0 +1,94 @@
+#pragma once
+struct Extensions09 {
+    Slots& s;Frontier& f;Batches& b;Engine& e;Arena& a;
+    StateBank state;Flow flow;Searches searches;DataBank data;Systems systems;Journal journal;
+    Extensions09(Slots& slots,Frontier& frontier,Batches& batches,std::optional<std::filesystem::path> root):
+        s(slots),f(frontier),b(batches),e(s.e),a(e.a),state(s),flow(s),searches(e,state),systems(s,root),journal(e){systems.register_adapter("reverse",exa_reverse_buffer);}
+    std::vector<Id> roots(){
+        auto out=b.roots();auto append=[&](std::vector<Id> r){out.insert(out.end(),r.begin(),r.end());};
+        append(state.roots());append(flow.roots());append(searches.roots());append(systems.roots());append(journal.roots());return out;
+    }
+    bool command(const std::string& cmd,Parser& p){
+        auto ground=[&](){return p.ground(p.expr());};
+        auto require=[&](const std::string& word){if(p.name()!=word)throw std::runtime_error("expected "+word);};
+        auto names=[&](){std::vector<std::string> out;do{out.push_back(p.name());}while(p.eat(","));return out;};
+        auto print=[&](const std::string& str){std::cout<<str<<'\n';};
+        if(cmd=="collect"||cmd=="collectminor"){p.end();print("reclaimed "+std::to_string(f.collect(roots(),cmd=="collectminor"))+" nodes; live "+std::to_string(a.live()));}
+        else if(cmd=="memorylimit"){auto n=p.number();p.end();if(n<a.live())throw std::runtime_error("limit below live nodes");a.node_limit=n;}
+        else if(cmd=="pin"||cmd=="region"){auto name=p.name();auto root=ground();p.end();if(cmd=="pin")state.pin(name,root);else state.region(name,root);}
+        else if(cmd=="unpin"||cmd=="release"){auto name=p.name();p.end();if(cmd=="unpin")state.unpin(name);else state.release(name);}
+        else if(cmd=="intern"){auto name=p.name();auto root=ground();p.end();s.set(name,state.intern(root));}
+        else if(cmd=="hash"){auto root=ground();p.end();print(std::to_string(state.hash(root)));}
+        else if(cmd=="branch"){auto name=p.name();require("on");auto deps=names();p.end();state.branch(name,deps);}
+        else if(cmd=="branchset"){auto name=p.name(),slot=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto value=ground();p.end();state.set(name,slot,value);}
+        else if(cmd=="branchrun"||cmd=="branchshow"){auto name=p.name(),slot=p.name();p.end();if(cmd=="branchrun")state.apply(name,slot);print(a.show(state.get(name,slot)));}
+        else if(cmd=="merge"||cmd=="discard"){auto name=p.name();p.end();if(cmd=="merge")print(state.merge(name)?"merged":"conflict");else state.discard(name);}
+        else if(cmd=="flowinput"){auto name=p.name();require("on");auto slot=p.name();p.end();flow.source(name,slot);}
+        else if(cmd=="flownode"){auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto tag=p.symbol();std::vector<std::string> deps;if(p.more()){require("on");deps=names();}p.end();flow.node(name,tag,deps);}
+        else if(cmd=="flowrun"){auto name=p.name();std::string dest;if(p.more()){require("into");dest=p.name();}p.end();auto value=flow.run(name,f.pool().lanes);if(!dest.empty())s.set(dest,value);print(a.show(value));print(flow.summary());}
+        else if(cmd=="flowshow"){auto name=p.name();p.end();print(a.show(flow.get(name)));}
+        else if(cmd=="flowclear"){p.end();flow.clear();}
+        else if(cmd=="fold"){auto name=p.name();require("using");auto tag=p.symbol();require("from");auto seed=ground();require("into");auto dest=p.name();p.end();s.set(dest,fold(e,b.get(name),tag,seed));}
+        else if(cmd=="search"){
+            auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto root=ground();require("until");auto goal=p.expr();
+            auto order=Searches::Order::DFS;bool expand=false,unique=false;size_t levels=512;std::optional<Expr> prune;
+            while(p.more()){auto opt=p.name();if(opt=="bfs")order=Searches::Order::BFS;else if(opt=="dfs")order=Searches::Order::DFS;
+                else if(opt=="priority")order=Searches::Order::Priority;else if(opt=="expand")expand=true;else if(opt=="unique")unique=true;
+                else if(opt=="levels")levels=p.number(512);else if(opt=="prune")prune=p.expr();else throw std::runtime_error("unknown search option");}
+            p.end();searches.start(name,root,std::move(goal),order,expand,unique,levels,std::move(prune));
+        }
+        else if(cmd=="searchpump"){auto name=p.name();auto budget=p.number();p.end();print(searches.pump(name,budget));}
+        else if(cmd=="searchget"){auto name=p.name();require("into");auto dest=p.name();p.end();s.set(dest,searches.result(name));}
+        else if(cmd=="searchcancel"){auto name=p.name();p.end();searches.cancel(name);}
+        else if(cmd=="priority"){auto task=p.name();auto priority=p.integer();auto deadline=p.more()?p.number(SIZE_MAX):UINT64_MAX;p.end();if(priority<-100||priority>100)throw std::runtime_error("priority range");f.configure(f.lookup(task),static_cast<int>(priority),deadline);}
+        else if(cmd=="taskgroup"){auto task=p.name(),group=p.name();p.end();f.join_group(f.lookup(task),group);}
+        else if(cmd=="groupcancel"||cmd=="groupdone"){auto group=p.name();p.end();print(cmd=="groupcancel"?std::to_string(f.cancel_group(group)):(f.group_done(group)?"done":"pending"));}
+        else if(cmd=="join"){auto task=p.name();require("into");auto dest=p.name();p.end();auto& t=f.tasks[f.lookup(task)];if(t.state==TaskState::Done){s.set(dest,t.continuation);print("joined");}else print(f.terminal(t.state)?"failed":"pending");}
+        else if(cmd=="channel"){auto name=p.name();auto cap=p.number(100000);require("on");auto slot=p.name();p.end();systems.channel(name,cap,slot);}
+        else if(cmd=="send"){auto name=p.name();auto value=ground();p.end();print(systems.send(name,value)?"sent":"full");}
+        else if(cmd=="recv"){auto name=p.name();require("into");auto dest=p.name();p.end();print(systems.recv(name,dest)?"received":"empty");}
+        else if(cmd=="pulse"){auto slot=p.name();auto value=ground();p.end();systems.pulse(slot,value);}
+        else if(cmd=="data"){
+            auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto type=p.name();
+            if(type=="int"){auto v=p.integer();p.end();data.set(name,v);}
+            else if(type=="float"){auto t=p.name();size_t used=0;auto v=std::stod(t,&used);if(used!=t.size()||!std::isfinite(v))throw std::runtime_error("invalid float");p.end();data.set(name,v);}
+            else if(type=="bool"){auto t=p.name();if(t!="true"&&t!="false")throw std::runtime_error("invalid bool");p.end();data.set(name,t=="true");}
+            else if(type=="string"){auto t=p.quoted();p.end();data.set(name,std::move(t));}
+            else if(type=="buffer"){auto t=p.quoted();p.end();data.set(name,DataBank::Buffer(t.begin(),t.end()));}
+            else throw std::runtime_error("unknown data type");
+        }
+        else if(cmd=="dataop"){auto dest=p.name(),op=p.name(),x=p.name(),y=p.name();p.end();data.compute(dest,op,x,y);}
+        else if(cmd=="datacopy"){auto src=p.name(),dest=p.name();p.end();data.copy(src,dest);}
+        else if(cmd=="datadrop"){auto name=p.name();p.end();data.drop(name);}
+        else if(cmd=="datashow"){auto name=p.name();p.end();print(data.describe(name));}
+        else if(cmd=="datatoslot"){auto name=p.name();require("into");auto dest=p.name();p.end();auto value=data.get(name);if(value->data.index()>3)throw std::runtime_error("only scalar bridge supported");s.set(dest,a.atom(data.describe(name)));}
+        else if(cmd=="record"){auto name=p.name();std::vector<std::pair<std::string,std::string>> fields;do{auto key=p.name();if(!p.eat("="))throw std::runtime_error("expected =");fields.emplace_back(key,p.name());}while(p.eat(","));p.end();data.record(name,fields);}
+        else if(cmd=="recordget"){auto name=p.name(),key=p.name(),dest=p.name();p.end();data.record_get(name,key,dest);}
+        else if(cmd=="field"){auto name=p.name();auto rows=p.number(),cols=p.number();auto value=p.integer();p.end();data.fill(name,rows,cols,value);}
+        else if(cmd=="fieldmap"){auto src=p.name(),dest=p.name(),op=p.name();auto value=p.integer();p.end();data.map(src,dest,op,value,f.pool().lanes);}
+        else if(cmd=="fieldzip"){auto x=p.name(),y=p.name(),dest=p.name(),op=p.name();p.end();data.zip(x,y,dest,op,f.pool().lanes);}
+        else if(cmd=="fieldstencil"){auto src=p.name(),dest=p.name();p.end();data.stencil(src,dest,f.pool().lanes);}
+        else if(cmd=="fieldregion"){auto src=p.name(),dest=p.name();auto r=p.number(),c=p.number(),rows=p.number(),cols=p.number();p.end();data.region(src,dest,r,c,rows,cols);}
+        else if(cmd=="fieldsum"){auto src=p.name(),dest=p.name();p.end();data.set(dest,data.sum(src));}
+        else if(cmd=="fieldget"){auto src=p.name();auto r=p.number(),c=p.number();auto dest=p.name();p.end();auto& field=data.as<DataBank::Field>(src);if(r>=field.rows||c>=field.cols)throw std::runtime_error("field bounds");data.set(dest,field.cells[r*field.cols+c]);}
+        else if(cmd=="fieldset"){auto name=p.name();auto r=p.number(),c=p.number();auto value=p.integer();p.end();data.put(name,r,c,value);}
+        else if(cmd=="fieldmatmul"||cmd=="fieldconvolve"){auto x=p.name(),y=p.name(),dest=p.name();p.end();if(cmd=="fieldmatmul")data.matmul(x,y,dest,f.pool().lanes);else data.convolution(x,y,dest,f.pool().lanes);}
+        else if(cmd=="hostcall"){auto name=p.name(),src=p.name(),dest=p.name();p.end();data.set(dest,systems.call(name,data.as<DataBank::Buffer>(src)));}
+        else if(cmd=="saveimage"){auto filename=p.quoted();p.end();systems.write(filename,RuleImage::save(e));}
+        else if(cmd=="loadimage"){auto filename=p.quoted();p.end();auto count=RuleImage::load(e,systems.read(filename));if(count)for(auto id:std::vector<size_t>(f.parked.begin(),f.parked.end()))if(f.tasks[id].unmatched)f.wake(id);print("loaded rules="+std::to_string(count));}
+        else if(cmd=="fileload"){auto filename=p.quoted(),dest=p.name();p.end();data.set(dest,systems.read(filename));}
+        else if(cmd=="filesave"){auto src=p.name(),filename=p.quoted();p.end();systems.write(filename,data.as<DataBank::Buffer>(src));}
+        else if(cmd=="clock"){auto dest=p.name();p.end();data.set(dest,static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()));}
+        else if(cmd=="tracecompile"){auto root=ground();p.end();auto plan=e.trace_plan(root,true);print(plan?"trace steps="+std::to_string(plan->steps):"no safe trace");}
+        else if(cmd=="tracecode"){auto root=ground();p.end();auto plan=e.trace_plan(root,true);if(!plan||!plan->native)print("no native trace");else{
+            auto* bytes=reinterpret_cast<const uint8_t*>(plan->native->call);std::ostringstream out;out<<std::hex<<std::setfill('0');
+            for(size_t i=0;i<plan->native->size;++i)out<<std::setw(2)<<unsigned(bytes[i])<<(i%16==15?'\n':' ');
+            print(out.str());}}
+        else if(cmd=="journal"){auto name=p.name();auto root=ground();auto count=p.number(1000);p.end();journal.record(name,root,count);print(journal.show(name));}
+        else if(cmd=="replay"){auto name=p.name();p.end();print(journal.replay(name)?"replay confirmed":"replay mismatch");}
+        else if(cmd=="analyze"){p.end();print("rules="+std::to_string(e.rules.size())+" shadowed="+std::to_string(shadowed_rules(e)));}
+        else if(cmd=="profile"){p.end();print("nodes="+std::to_string(a.live())+" node_slots="+std::to_string(a.nodes.size())+" collections="+std::to_string(a.collections)+" minor="+std::to_string(a.minor_collections)+" traces="+std::to_string(e.trace_compiled)+" trace_hits="+std::to_string(e.trace_hits)+" trace_steps="+std::to_string(e.trace_steps)+" trace_native_calls="+std::to_string(e.trace_native_calls));print(f.summary());}
+        else return false;
+        return true;
+    }
+};

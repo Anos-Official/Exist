@@ -16,6 +16,7 @@ struct Frontier {
         std::string name;Id continuation=NONE;std::vector<std::string> slots;
         TaskState state=TaskState::Ready;bool unmatched=false;uint64_t due=0,ticket=0;
         std::string error;bool threaded=false;
+        int priority=0;uint64_t queued=0,deadline=UINT64_MAX;std::string group;
     };
     struct Timer {
         uint64_t due,ticket;TaskId id;
@@ -34,6 +35,7 @@ struct Frontier {
     std::unordered_map<std::string,std::set<TaskId>> watchers;
     std::priority_queue<Timer> timers;
     uint64_t tick=0,ticket=0,fork_serial=0;Stats stats;
+    bool priority_enabled=false;
     size_t worker_limit=2;std::unique_ptr<StrandPool> strand_pool;std::vector<StrandJob> wave_jobs;
     void workers(size_t n){if(n<1||n>8)throw std::runtime_error("workers must be 1..8");strand_pool.reset();worker_limit=n;}
     explicit Frontier(Slots& systems,WakeMode m=WakeMode::Indexed):
@@ -53,7 +55,7 @@ struct Frontier {
         if(names.count(name))throw std::runtime_error("duplicate task "+name);
         if(!a.valid(continuation)||deps.size()>3)throw std::runtime_error("invalid task continuation/dependencies");
         for(size_t i=0;i<deps.size();++i){slots.get(deps[i]);for(size_t j=0;j<i;++j)if(deps[j]==deps[i])throw std::runtime_error("duplicate task dependency");}
-        TaskId id=tasks.size();tasks.push_back({std::move(name),continuation,std::move(deps),TaskState::Ready,false,0,0,{},threaded});
+        TaskId id=tasks.size();tasks.push_back({std::move(name),continuation,std::move(deps),TaskState::Ready,false,0,0,{},threaded,0,tick,UINT64_MAX,{}});
         names.emplace(tasks.back().name,id);ready.push_back(id);return id;
     }
     void park(TaskId id,bool unmatched){
@@ -67,7 +69,7 @@ struct Frontier {
             auto it=watchers.find(name);if(it!=watchers.end()){it->second.erase(id);if(it->second.empty())watchers.erase(it);}
         }
     }
-    void enqueue(TaskId id){tasks[id].state=TaskState::Ready;ready.push_back(id);}
+    void enqueue(TaskId id){tasks[id].state=TaskState::Ready;tasks[id].queued=tick;ready.push_back(id);}
     // Publication happens after all slot values have been installed. The
     // watcher frontier is deduplicated and ordered by task creation ID.
     void publish(const std::vector<std::string>& changed){
@@ -172,7 +174,11 @@ struct Frontier {
             if(next==TaskState::Ready)enqueue(id);
             else if(next==TaskState::Waiting)park(id,false);
             else if(next==TaskState::Sleeping){t.due=due;t.ticket=++ticket;timers.push({due,t.ticket,id});}
-            if(child!=NONE)spawn(std::move(child_name),child,std::move(child_slots),t.threaded);
+            if(child!=NONE){
+                auto priority=t.priority;auto deadline=t.deadline;auto group=t.group;bool threaded=t.threaded;
+                auto child_id=spawn(std::move(child_name),child,std::move(child_slots),threaded);
+                tasks[child_id].priority=priority;tasks[child_id].deadline=deadline;tasks[child_id].group=std::move(group);
+            }
     }
     StrandJob input_for(TaskId id)const{
         const auto& t=tasks[id];StrandJob job;job.count=t.slots.size()+1;
@@ -259,6 +265,27 @@ struct Frontier {
         if(decision)e.policy().observe(*decision,ids.size());
         return ids.size();
     }
+    void order_ready(){
+        if(!priority_enabled)return;
+        std::stable_sort(ready.begin(),ready.end(),[&](TaskId x,TaskId y){
+            auto score=[&](TaskId id){auto& t=tasks[id];
+                // Bounded explicit priorities, unbounded logical aging.
+                uint64_t age=(tick-t.queued)/8;
+                return static_cast<int64_t>(std::min<uint64_t>(age,INT64_MAX-1000))+t.priority+(t.deadline<=tick?100:0);
+            };
+            return score(x)>score(y);
+        });
+        clean_ready();
+    }
+    void configure(TaskId id,int priority,uint64_t deadline=UINT64_MAX){
+        if(priority<-100||priority>100)throw std::runtime_error("priority must be -100..100");
+        tasks.at(id).priority=priority;tasks[id].deadline=deadline;priority_enabled=true;
+    }
+    void join_group(TaskId id,const std::string& name){tasks.at(id).group=name;}
+    size_t cancel_group(const std::string& name){size_t n=0;for(size_t i=0;i<tasks.size();++i)if(tasks[i].group==name&&cancel(i))++n;return n;}
+    bool group_done(const std::string& name)const{
+        bool any=false;for(auto& t:tasks)if(t.group==name){any=true;if(!terminal(t.state))return false;}return any;
+    }
     Pump pump(size_t budget){
         size_t turns=0;
         while(turns<budget){
@@ -268,7 +295,8 @@ struct Frontier {
                 tick=std::max(tick,timers.top().due);release_timers();clean_ready();
                 if(ready.empty())break;
             }
-            if(auto count=wave(budget-turns)){turns+=count;continue;}
+            order_ready();
+            if(auto count=wave(priority_enabled?std::min<size_t>(1,budget-turns):budget-turns)){turns+=count;continue;}
             auto id=ready.front();ready.pop_front();
             if(tick==std::numeric_limits<uint64_t>::max())throw std::runtime_error("logical clock exhausted");
             ++tick;++turns;turn(id);
@@ -276,10 +304,10 @@ struct Frontier {
         release_timers();clean_ready();clean_timers();
         return {turns,tick,ready.empty()&&timers.empty()};
     }
-    size_t collect(std::vector<Id> roots={}){
+    size_t collect(std::vector<Id> roots={},bool minor=false){
         roots.reserve(roots.size()+tasks.size());
         for(const auto& t:tasks)if(t.continuation!=NONE)roots.push_back(t.continuation);
-        return slots.collect(std::move(roots));
+        return slots.collect(std::move(roots),minor);
     }
     std::string summary()const{
         std::array<size_t,7> count{};for(const auto& t:tasks)if(!t.name.empty())++count[static_cast<size_t>(t.state)];

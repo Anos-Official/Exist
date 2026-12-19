@@ -1,0 +1,121 @@
+#pragma once
+// Contiguous typed data lives outside the symbolic arena. Immutable shared
+// values permit cheap snapshots. Explicit bridge imports/exports scalar data.
+class DataBank {
+public:
+    struct Field{size_t rows,cols;std::vector<int64_t> cells;};
+    using Buffer=std::vector<uint8_t>;
+    struct Value;
+    using Ref=std::shared_ptr<const Value>;
+    using Record=std::map<std::string,Ref>;
+    struct Value{std::variant<int64_t,double,bool,std::string,Buffer,Field,Record> data;};
+private:
+    std::map<std::string,Ref> values;
+    static constexpr size_t MAX=1000000;
+public:
+    template<class T> void set(const std::string& n,T value){values[n]=std::make_shared<const Value>(Value{std::move(value)});}
+    Ref get(const std::string& n)const{return values.at(n);}
+    template<class T> const T& as(const std::string& n)const{return std::get<T>(get(n)->data);}
+    void copy(const std::string& src,const std::string& dst){values[dst]=get(src);}
+    void drop(const std::string& n){if(!values.erase(n))throw std::runtime_error("unknown data");}
+    static int64_t arithmetic(int64_t a,int64_t b,const std::string& op){
+        using L=std::numeric_limits<int64_t>;
+        if(op=="add"){if((b>0&&a>L::max()-b)||(b<0&&a<L::min()-b))throw std::runtime_error("integer overflow");return a+b;}
+        if(op=="sub"){if((b<0&&a>L::max()+b)||(b>0&&a<L::min()+b))throw std::runtime_error("integer overflow");return a-b;}
+        if(op=="mul"){
+            if(a>0?(b>0?a>L::max()/b:b<L::min()/a):a<0?(b>0?a<L::min()/b:b<0&&a<L::max()/b):false)throw std::runtime_error("integer overflow");
+            return a*b;
+        }
+        if(op=="div"){if(!b||(a==L::min()&&b==-1))throw std::runtime_error("integer division error");return a/b;}
+        throw std::runtime_error("unknown arithmetic operation");
+    }
+    void compute(const std::string& dest,const std::string& op,const std::string& x,const std::string& y){
+        auto a=get(x),b=get(y);
+        if(auto i=std::get_if<int64_t>(&a->data)){set(dest,arithmetic(*i,std::get<int64_t>(b->data),op));return;}
+        if(auto f=std::get_if<double>(&a->data)){
+            double g=std::get<double>(b->data),r=0;
+            if(op=="add")r=*f+g;else if(op=="sub")r=*f-g;else if(op=="mul")r=*f*g;else if(op=="div")r=*f/g;else throw std::runtime_error("unknown floating operation");
+            if(!std::isfinite(r))throw std::runtime_error("nonfinite result");
+            set(dest,r);return;
+        }
+        if(auto s=std::get_if<std::string>(&a->data)){if(op!="concat")throw std::runtime_error("unknown string operation");auto t=*s+std::get<std::string>(b->data);if(t.size()>MAX)throw std::runtime_error("string budget");set(dest,std::move(t));return;}
+        if(auto i=std::get_if<bool>(&a->data)){auto j=std::get<bool>(b->data);if(op=="and")set(dest,*i&&j);else if(op=="or")set(dest,*i||j);else if(op=="xor")set(dest,*i!=j);else throw std::runtime_error("unknown boolean operation");return;}
+        throw std::runtime_error("unsupported scalar operation");
+    }
+    void field(const std::string& name,size_t rows,size_t cols,std::vector<int64_t> cells){
+        if(!rows||!cols||rows>MAX/cols||rows*cols!=cells.size())throw std::runtime_error("invalid field dimensions");
+        set(name,Field{rows,cols,std::move(cells)});
+    }
+    void fill(const std::string& name,size_t rows,size_t cols,int64_t value){
+        if(!rows||!cols||rows>MAX/cols)throw std::runtime_error("invalid field dimensions");
+        field(name,rows,cols,std::vector<int64_t>(rows*cols,value));
+    }
+    void map(const std::string& src,const std::string& dest,const std::string& op,int64_t scalar,LanePool& lanes){
+        auto& input=as<Field>(src);Field out=input;
+        tiles(out.cells.size(),lanes,[&](size_t i){out.cells[i]=arithmetic(input.cells[i],scalar,op);});
+        set(dest,std::move(out));
+    }
+    void zip(const std::string& x,const std::string& y,const std::string& dest,const std::string& op,LanePool& lanes){
+        auto& a=as<Field>(x);auto& b=as<Field>(y);if(a.rows!=b.rows||a.cols!=b.cols)throw std::runtime_error("field shape mismatch");
+        Field out=a;tiles(out.cells.size(),lanes,[&](size_t i){out.cells[i]=arithmetic(a.cells[i],b.cells[i],op);});set(dest,std::move(out));
+    }
+    void stencil(const std::string& src,const std::string& dest,LanePool& lanes){
+        auto& f=as<Field>(src);Field out=f;
+        tiles(f.cells.size(),lanes,[&](size_t i){size_t r=i/f.cols,c=i%f.cols;int64_t sum=f.cells[i];
+            if(r)sum=arithmetic(sum,f.cells[i-f.cols],"add");
+            if(r+1<f.rows)sum=arithmetic(sum,f.cells[i+f.cols],"add");
+            if(c)sum=arithmetic(sum,f.cells[i-1],"add");
+            if(c+1<f.cols)sum=arithmetic(sum,f.cells[i+1],"add");
+            out.cells[i]=sum;});set(dest,std::move(out));
+    }
+    void region(const std::string& src,const std::string& dest,size_t r,size_t c,size_t rows,size_t cols){
+        auto& f=as<Field>(src);if(r>f.rows||c>f.cols||!rows||!cols||rows>f.rows-r||cols>f.cols-c)throw std::runtime_error("field region out of bounds");
+        std::vector<int64_t> cells;cells.reserve(rows*cols);for(size_t i=0;i<rows;++i)for(size_t j=0;j<cols;++j)cells.push_back(f.cells[(r+i)*f.cols+c+j]);field(dest,rows,cols,std::move(cells));
+    }
+    void put(const std::string& name,size_t row,size_t col,int64_t value){
+        Field copy=as<Field>(name);if(row>=copy.rows||col>=copy.cols)throw std::runtime_error("field bounds");copy.cells[row*copy.cols+col]=value;set(name,std::move(copy));
+    }
+    void matmul(const std::string& x,const std::string& y,const std::string& dest,LanePool& lanes){
+        auto& a=as<Field>(x);auto& b=as<Field>(y);
+        if(a.cols!=b.rows||a.rows>MAX/b.cols||a.rows*b.cols>100000000/a.cols)throw std::runtime_error("matrix shape or work budget");
+        Field out{a.rows,b.cols,std::vector<int64_t>(a.rows*b.cols)};
+        tiles(out.cells.size(),lanes,[&](size_t i){auto r=i/b.cols,c=i%b.cols;int64_t acc=0;
+            for(size_t k=0;k<a.cols;++k)acc=arithmetic(acc,arithmetic(a.cells[r*a.cols+k],b.cells[k*b.cols+c],"mul"),"add");
+            out.cells[i]=acc;
+        });set(dest,std::move(out));
+    }
+    void convolution(const std::string& src,const std::string& kernel,const std::string& dest,LanePool& lanes){
+        auto& a=as<Field>(src);auto& k=as<Field>(kernel);
+        if(k.rows%2==0||k.cols%2==0||k.rows>15||k.cols>15||a.cells.size()>100000000/k.cells.size())throw std::runtime_error("convolution shape or budget");
+        Field out=a;
+        tiles(out.cells.size(),lanes,[&](size_t i){
+            int64_t r=static_cast<int64_t>(i/a.cols),c=static_cast<int64_t>(i%a.cols),acc=0;
+            for(size_t y=0;y<k.rows;++y)for(size_t x=0;x<k.cols;++x){
+                auto yy=r+static_cast<int64_t>(y)-static_cast<int64_t>(k.rows/2),xx=c+static_cast<int64_t>(x)-static_cast<int64_t>(k.cols/2);
+                if(yy>=0&&xx>=0&&yy<static_cast<int64_t>(a.rows)&&xx<static_cast<int64_t>(a.cols))
+                    acc=arithmetic(acc,arithmetic(a.cells[static_cast<size_t>(yy)*a.cols+static_cast<size_t>(xx)],k.cells[(k.rows-y-1)*k.cols+k.cols-x-1],"mul"),"add");
+            }
+            out.cells[i]=acc;
+        });set(dest,std::move(out));
+    }
+    int64_t sum(const std::string& src)const{int64_t out=0;for(auto x:as<Field>(src).cells)out=arithmetic(out,x,"add");return out;}
+    void record(const std::string& name,const std::vector<std::pair<std::string,std::string>>& fields){Record out;for(auto& x:fields)if(!out.emplace(x.first,get(x.second)).second)throw std::runtime_error("duplicate record field");set(name,std::move(out));}
+    void record_get(const std::string& src,const std::string& key,const std::string& dest){values[dest]=as<Record>(src).at(key);}
+    template<class F> static void tiles(size_t n,LanePool& lanes,F&& f){
+        size_t count=(n+4095)/4096;std::vector<std::exception_ptr> errors(count);
+        lanes.run(count,[&](size_t t){try{for(size_t i=t*4096;i<std::min(n,(t+1)*4096);++i)f(i);}catch(...){errors[t]=std::current_exception();}});
+        for(auto& e:errors)if(e)std::rethrow_exception(e);
+    }
+    std::string describe(const std::string& n)const{
+        auto value=get(n);return std::visit([](auto& x)->std::string{
+            using T=std::decay_t<decltype(x)>;
+            if constexpr(std::is_same_v<T,int64_t>)return std::to_string(x);
+            else if constexpr(std::is_same_v<T,double>)return std::to_string(x);
+            else if constexpr(std::is_same_v<T,bool>)return x?"true":"false";
+            else if constexpr(std::is_same_v<T,std::string>)return x;
+            else if constexpr(std::is_same_v<T,Buffer>)return "buffer bytes="+std::to_string(x.size());
+            else if constexpr(std::is_same_v<T,Field>){std::string out="field "+std::to_string(x.rows)+"x"+std::to_string(x.cols)+" [";for(size_t i=0;i<std::min<size_t>(x.cells.size(),16);++i){if(i)out+=", ";out+=std::to_string(x.cells[i]);}return out+(x.cells.size()>16?", ...]":"]");}
+            else return "record fields="+std::to_string(x.size());
+        },value->data);
+    }
+};
