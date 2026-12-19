@@ -1,4 +1,6 @@
-# EXA 1.1 — Exchange Architecture (Exist)
+# EXA 1.2 — Exchange Architecture (Exist)
+
+EXA 1.2 adds dynamic Modifier pools, automatic four-role pipelines, and structured EXA source with blocks, repeat, slot references and assertions. Start with [TUTORIAL.md](TUTORIAL.md), [LANGUAGE.md](LANGUAGE.md), and `language.exa`.
 
 EXA 1.1 introduces controller-owned Modifiers: Worker (bulk computation), Banker (immutable storage and transformation memo), Porter (shared-reference transfer), and Director (bounded event routing). See [MODIFIERS.md](MODIFIERS.md) and run `modifiers.exa`.
 

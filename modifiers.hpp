@@ -16,8 +16,10 @@ struct ModifierPacket {
 enum class ModifierRole {Worker,Banker,Porter,Director};
 struct ModifierWorker {
     Batches& batches;Frontier& frontier;
+    std::unique_ptr<BatchExecutor> local;
     size_t jobs=0,items=0,broadcasts=0;
-    ModifierWorker(Batches& b,Frontier& f):batches(b),frontier(f){}
+    ModifierWorker(Batches& b,Frontier& f,bool independent=false):batches(b),frontier(f){if(independent)local=std::make_unique<BatchExecutor>(f.e);}
+    BatchExecutor& executor(){return local?*local:batches.executor;}
     ModifierPacket execute(const ModifierPacket& packet){
         if(auto batch=std::get_if<Batches::Snapshot>(&packet.value)){
             const auto& input=batch->get();
@@ -30,11 +32,11 @@ struct ModifierWorker {
                 batches.executor.stats={input.size(),1,result?input.size():0,0,0,0};
                 ++jobs;items+=input.size();++broadcasts;return output;
             }
-            auto result=batches.executor.apply(input,frontier.pool().lanes);
+            auto result=executor().apply(input,frontier.pool().lanes);if(local)batches.executor.stats=local->stats;
             ++jobs;items+=input.size();return ModifierPacket(Batches::Snapshot(std::move(result)));
         }
         if(auto id=std::get_if<Id>(&packet.value)){
-            auto result=batches.executor.apply({*id},frontier.pool().lanes);
+            auto result=executor().apply({*id},frontier.pool().lanes);if(local)batches.executor.stats=local->stats;
             ++jobs;++items;return ModifierPacket(result.front());
         }
         throw std::runtime_error("Worker requires term or batch packet");
@@ -60,6 +62,19 @@ struct ModifierBanker {
     struct Memo {Id input=NONE,output=NONE;};
     std::array<Memo,4096> memo{};
     size_t revision=SIZE_MAX,epoch=SIZE_MAX;
+    struct BatchMemo {Batches::Snapshot input,output;BatchStats stats;size_t revision,epoch;};
+    std::optional<BatchMemo> batch_memo;
+    size_t batch_hits=0,batch_misses=0;
+    std::optional<Batches::Snapshot> lookup_batch(const Batches::Snapshot& input,BatchStats& stats){
+        if(batch_memo&&(batch_memo->revision!=engine.rules.size()||batch_memo->epoch!=engine.a.collections))batch_memo.reset();
+        if(!engine.intrinsics&&batch_memo&&batch_memo->input.shares(input)){
+            ++batch_hits;stats=batch_memo->stats;stats.native_calls=stats.native_chunks=stats.tiles=0;return batch_memo->output;
+        }
+        ++batch_misses;return {};
+    }
+    void remember_batch(const Batches::Snapshot& input,const Batches::Snapshot& output,BatchStats stats){
+        if(!engine.intrinsics)batch_memo=BatchMemo{input,output,stats,engine.rules.size(),engine.a.collections};
+    }
     explicit ModifierBanker(Engine& e):engine(e){}
     void store(const std::string& name,ModifierPacket packet){
         auto it=stored.find(name);size_t before=it==stored.end()?0:it->second.bytes;
@@ -104,7 +119,7 @@ struct ModifierDirector {
     struct Event{std::string topic;ModifierPacket packet;};
     std::unordered_map<std::string,Route> routes;
     std::list<Event> queue;
-    size_t bytes=0,delivered=0,emitted=0;
+    size_t bytes=0,delivered=0,emitted=0,automatic_jobs=0,routed_jobs=0;
     void route(const std::string& topic,Route destination){
         if(routes.size()>=MAX_ROUTES&&!routes.count(topic))throw std::runtime_error("Director route budget");
         routes.insert_or_assign(topic,std::move(destination));
@@ -117,50 +132,126 @@ struct ModifierDirector {
     bool cancel(){if(queue.empty())return false;bytes-=queue.front().packet.bytes;queue.pop_front();return true;}
     void roots(std::vector<Id>& out)const{for(const auto& event:queue)event.packet.roots(out);}
 };
-// The adaptive controller lazily provisions each role, reusing the Frontier
-// lane pool rather than creating competing worker threads.
+// Bounded reusable unit pools. All execution/publication occurs at controller
+// safe points; retirement never destroys live named storage or a pending event.
+template<class Unit> struct ModifierPool {
+    struct Entry{std::unique_ptr<Unit> unit;size_t last=0;};
+    std::array<Entry,8> entries;
+    size_t created=0,retired=0,peak=0,cursor=0;
+    size_t count()const{size_t n=0;for(const auto& entry:entries)n+=bool(entry.unit);return n;}
+    template<class Factory> Unit& get(size_t i,size_t clock,Factory&& factory){
+        auto& entry=entries.at(i);
+        if(!entry.unit){entry.unit=factory(i);++created;peak=std::max(peak,count());}
+        entry.last=clock;return *entry.unit;
+    }
+    template<class Factory> void grow(size_t n,size_t clock,Factory&& factory){
+        for(size_t i=0;i<n;++i)if(!entries[i].unit)get(i,clock,factory);
+    }
+    template<class Factory> Unit& pick(size_t n,size_t clock,Factory&& factory){
+        grow(n,clock,factory);return get(cursor++%n,clock,factory);
+    }
+    template<class Safe> void trim(size_t clock,bool force,Safe&& safe){
+        for(size_t i=entries.size();i-->0;){
+            auto& entry=entries[i];
+            if(entry.unit&&(force||clock-entry.last>=16)&&safe(i,*entry.unit)){entry.unit.reset();++retired;}
+        }
+    }
+};
 class Modifiers {
     Slots& slots;Frontier& frontier;Batches& batches;DataBank& data;
-    std::unique_ptr<ModifierWorker> worker_;
-    std::unique_ptr<ModifierBanker> banker_;
-    std::unique_ptr<ModifierPorter> porter_;
-    std::unique_ptr<ModifierDirector> director_;
+    ModifierPool<ModifierWorker> workers_;
+    ModifierPool<ModifierBanker> bankers_;
+    ModifierPool<ModifierPorter> porters_;
+    ModifierPool<ModifierDirector> directors_;
+    size_t clock=0,automatic_jobs=0,cache_hits=0;
+    size_t width(size_t pressure,size_t divisor)const{return std::min<size_t>(frontier.worker_limit,std::max<size_t>(1,(pressure+divisor-1)/divisor));}
+    auto worker_factory(){return [&](size_t i){return std::make_unique<ModifierWorker>(batches,frontier,i!=0);};}
+    auto banker_factory(){return [&](size_t){return std::make_unique<ModifierBanker>(slots.e);};}
+    auto porter_factory(){return [&](size_t){return std::make_unique<ModifierPorter>(slots,batches,data);};}
+    auto director_factory(){return [](size_t){return std::make_unique<ModifierDirector>();};}
+    ModifierBanker* find_bank(const std::string& name){
+        for(size_t i=0;i<bankers_.entries.size();++i)if(auto& entry=bankers_.entries[i];entry.unit&&entry.unit->stored.count(name)){entry.last=clock;return entry.unit.get();}
+        return nullptr;
+    }
 public:
     bool automatic;
     Modifiers(Slots& s,Frontier& f,Batches& b,DataBank& d):slots(s),frontier(f),batches(b),data(d),automatic(s.e.automatic()){}
-    ModifierWorker& worker(){if(!worker_)worker_=std::make_unique<ModifierWorker>(batches,frontier);return *worker_;}
-    ModifierBanker& banker(){if(!banker_)banker_=std::make_unique<ModifierBanker>(slots.e);return *banker_;}
-    ModifierPorter& porter(){if(!porter_)porter_=std::make_unique<ModifierPorter>(slots,batches,data);return *porter_;}
-    ModifierDirector& director(){if(!director_)director_=std::make_unique<ModifierDirector>();return *director_;}
+    ModifierWorker& worker(){return workers_.get(0,clock,worker_factory());}
+    ModifierBanker& banker(){return bankers_.get(0,clock,banker_factory());}
+    ModifierPorter& porter(){return porters_.get(0,clock,porter_factory());}
+    ModifierDirector& director(){return directors_.get(0,clock,director_factory());}
+    std::array<size_t,4> counts()const{return {workers_.count(),bankers_.count(),porters_.count(),directors_.count()};}
+    // Age idle units by logical instruction count, not wall-clock time.
+    // Named keys migrate to the primary banker before secondary eviction.
+    void maintenance(bool force=false){
+        ++clock;
+        workers_.trim(clock,force,[](size_t,auto&){return true;});
+        porters_.trim(clock,force,[](size_t,auto&){return true;});
+        directors_.trim(clock,force,[](size_t,auto& d){return d.queue.empty()&&d.routes.empty();});
+        bankers_.trim(clock,force,[&](size_t i,auto& bank){
+            if(bank.stored.empty())return true;
+            if(!i)return false;
+            auto& primary=banker();
+            primary.stored.reserve(primary.stored.size()+bank.stored.size());
+            primary.stored.merge(bank.stored);primary.bytes+=bank.bytes;bank.bytes=0;
+            return bank.stored.empty();
+        });
+    }
     ModifierPacket capture(const std::string& kind,const std::string& name)const{
         if(kind=="slot")return ModifierPacket(slots.get(name));
         if(kind=="batch")return ModifierPacket(batches.snapshot(name));
         if(kind=="data")return ModifierPacket(data.get(name));
         throw std::runtime_error("expected slot, batch or data");
     }
-    void batch(const std::string& src,const std::string& dest){
-        if(automatic&&slots.e.automatic()&&batches.get(src).size()>=256){
-            auto packet=worker().execute(capture("batch",src));
-            // Ordinary batch publication retains its previous statistics.
-            batches.set_snapshot(dest,std::get<Batches::Snapshot>(packet.value));
-        }else batches.apply(src,dest,frontier.pool().lanes);
+    void store(const std::string& name,ModifierPacket packet,size_t pressure=1){
+        size_t bytes=0,keys=0;for(auto& entry:bankers_.entries)if(entry.unit){bytes+=entry.unit->bytes;keys+=entry.unit->stored.size();}
+        auto* existing=find_bank(name);size_t before=existing?existing->stored.at(name).bytes:0;
+        if((!existing&&keys>=ModifierBanker::MAX_KEYS)||packet.bytes>ModifierBanker::LIMIT-(bytes-before))throw std::runtime_error("Banker storage budget");
+        if(existing){existing->store(name,std::move(packet));return;}
+        size_t n=width(std::max(pressure,keys+1),64);
+        bankers_.pick(n,clock,banker_factory()).store(name,std::move(packet));
     }
-    // Numeric Fields already have checked, tiled SIMD/native kernels.
-    // The controller provisions a Worker for large fields without allocating
-    // a second pool or moving numeric storage through the symbolic arena.
+    ModifierPacket load(const std::string& name){auto* bank=find_bank(name);if(!bank)throw std::runtime_error("unknown Banker key");return bank->load(name);}
+    void drop(const std::string& name){auto* bank=find_bank(name);if(!bank)throw std::runtime_error("unknown Banker key");bank->drop(name);}
+    // Automatic Director -> Banker (probe) -> Worker (if needed) ->
+    // Banker (safe result memo) -> Porter (authoritative publication).
+    void pipeline(const std::string& src,const std::string& dest){
+        auto input=batches.snapshot(src);size_t n=width(input.get().size(),16384);
+        auto& d=directors_.pick(n,clock,director_factory());++d.automatic_jobs;
+        bankers_.grow(n,clock,banker_factory());
+        size_t shard=(reinterpret_cast<uintptr_t>(input.identity())>>4)%n;
+        auto& bank=bankers_.get(shard,clock,banker_factory());
+        std::optional<Batches::Snapshot> output;
+        if(slots.e.automatic())output=bank.lookup_batch(input,batches.executor.stats);
+        if(output)++cache_hits;
+        else{
+            size_t before=slots.e.a.live();
+            auto packet=workers_.pick(n,clock,worker_factory()).execute(ModifierPacket(input));
+            output=std::get<Batches::Snapshot>(packet.value);
+            // Only allocation-free actual executions can be automatically
+            // memoized, preserving the arena allocation budget semantics.
+            if(slots.e.automatic()&&slots.e.a.live()==before)bank.remember_batch(input,*output,batches.executor.stats);
+        }
+        porters_.pick(n,clock,porter_factory()).publish(dest,ModifierPacket(*output));
+        ++automatic_jobs;
+    }
+    void batch(const std::string& src,const std::string& dest){
+        if(automatic&&slots.e.automatic()&&batches.get(src).size()>=256)pipeline(src,dest);
+        else batches.apply(src,dest,frontier.pool().lanes);
+    }
     void field_map(const std::string& src,const std::string& dest,const std::string& op,int64_t scalar){
         size_t n=data.as<DataBank::Field>(src).cells.size();
-        if(automatic&&slots.e.automatic()&&n>=4096)worker().field_map(data,src,dest,op,scalar);
+        if(automatic&&slots.e.automatic()&&n>=4096)workers_.pick(width(n,16384),clock,worker_factory()).field_map(data,src,dest,op,scalar);
         else data.map(src,dest,op,scalar,frontier.pool().lanes);
     }
     void field_zip(const std::string& x,const std::string& y,const std::string& dest,const std::string& op){
         size_t n=data.as<DataBank::Field>(x).cells.size();
-        if(automatic&&slots.e.automatic()&&n>=4096)worker().field_zip(data,x,y,dest,op);
+        if(automatic&&slots.e.automatic()&&n>=4096)workers_.pick(width(n,16384),clock,worker_factory()).field_zip(data,x,y,dest,op);
         else data.zip(x,y,dest,op,frontier.pool().lanes);
     }
     void float_map(const std::string& src,const std::string& dest,const std::string& op,double scalar,const std::string& other={}){
         size_t n=data.as<FloatField>(src).cells.size();
-        if(automatic&&slots.e.automatic()&&n>=4096)worker().float_map(data,src,dest,op,scalar,other);
+        if(automatic&&slots.e.automatic()&&n>=4096)workers_.pick(width(n,16384),clock,worker_factory()).float_map(data,src,dest,op,scalar,other);
         else data.float_map(src,dest,op,scalar,frontier.pool().lanes,other);
     }
     void copy_data(const std::string& src,const std::string& dest){
@@ -176,33 +267,40 @@ public:
         director().route(topic,{role,target,next});
     }
     size_t pump(size_t budget){
-        if(!director_)return 0;
-        auto& d=*director_;size_t done=0;
+        if(!directors_.entries[0].unit)return 0;
+        auto& d=director();size_t done=0,pressure=d.queue.size(),n=width(pressure,32);
         while(done<budget&&!d.queue.empty()){
             auto& event=d.queue.front();auto route=d.routes.at(event.topic);
             bool forward=route.role==ModifierRole::Worker||route.role==ModifierRole::Director;
             std::string next=forward?route.target:route.next;
             if(!next.empty()&&!d.routes.count(next))throw std::runtime_error("unknown Director route "+next);
-            // Worker output has the same packet cardinality. Agent-local work
-            // is completed before publication; any fault leaves the event queued.
-            if(route.role==ModifierRole::Worker)event.packet=worker().execute(event.packet);
-            else if(route.role==ModifierRole::Banker)banker().store(route.target,event.packet);
-            else if(route.role==ModifierRole::Porter)porter().publish(route.target,event.packet);
-            ++done;++d.delivered;
+            auto& agent=directors_.pick(n,clock,director_factory());
+            if(route.role==ModifierRole::Worker)event.packet=workers_.pick(n,clock,worker_factory()).execute(event.packet);
+            else if(route.role==ModifierRole::Banker)store(route.target,event.packet,pressure);
+            else if(route.role==ModifierRole::Porter)porters_.pick(n,clock,porter_factory()).publish(route.target,event.packet);
+            ++agent.routed_jobs;++done;++d.delivered;
             if(next.empty()){d.bytes-=event.packet.bytes;d.queue.pop_front();}
             else{event.topic.swap(next);d.queue.splice(d.queue.end(),d.queue,d.queue.begin());}
         }
         return done;
     }
     std::vector<Id> roots()const{
-        std::vector<Id> result;if(banker_)banker_->roots(result);if(director_)director_->roots(result);return result;
+        std::vector<Id> result;for(auto& entry:bankers_.entries)if(entry.unit)entry.unit->roots(result);
+        if(directors_.entries[0].unit)directors_.entries[0].unit->roots(result);
+        return result;
     }
     std::string stats()const{
         std::string out=std::string("modifiers automatic=")+(automatic?"on":"off");
-        if(worker_)out+="\nWorker jobs="+std::to_string(worker_->jobs)+" items="+std::to_string(worker_->items)+" broadcasts="+std::to_string(worker_->broadcasts);
-        if(banker_)out+="\nBanker keys="+std::to_string(banker_->stored.size())+" bytes="+std::to_string(banker_->bytes)+" writes="+std::to_string(banker_->writes)+" reads="+std::to_string(banker_->reads)+" hits="+std::to_string(banker_->hits)+" misses="+std::to_string(banker_->misses);
-        if(porter_)out+="\nPorter transfers="+std::to_string(porter_->transfers)+" logical_bytes="+std::to_string(porter_->bytes);
-        if(director_)out+="\nDirector pending="+std::to_string(director_->queue.size())+" delivered="+std::to_string(director_->delivered)+" emitted="+std::to_string(director_->emitted);
+        auto report=[&](const char* name,const auto& pool,auto detail){
+            if(!pool.created)return;
+            out+="\n"+std::string(name)+" active="+std::to_string(pool.count())+" created="+std::to_string(pool.created)+" retired="+std::to_string(pool.retired)+" peak="+std::to_string(pool.peak);
+            for(size_t i=0;i<pool.entries.size();++i)if(auto& unit=pool.entries[i].unit)out+="\n  "+std::string(name)+"#"+std::to_string(i)+" "+detail(*unit);
+        };
+        report("Worker",workers_,[](const auto& w){return "jobs="+std::to_string(w.jobs)+" items="+std::to_string(w.items)+" broadcasts="+std::to_string(w.broadcasts);});
+        report("Banker",bankers_,[](const auto& b){return "keys="+std::to_string(b.stored.size())+" bytes="+std::to_string(b.bytes)+" writes="+std::to_string(b.writes)+" reads="+std::to_string(b.reads)+" hits="+std::to_string(b.hits)+" misses="+std::to_string(b.misses)+" batch_hits="+std::to_string(b.batch_hits)+" batch_misses="+std::to_string(b.batch_misses);});
+        report("Porter",porters_,[](const auto& p){return "transfers="+std::to_string(p.transfers)+" logical_bytes="+std::to_string(p.bytes);});
+        report("Director",directors_,[](const auto& d){return "pending="+std::to_string(d.queue.size())+" delivered="+std::to_string(d.delivered)+" emitted="+std::to_string(d.emitted)+" auto_jobs="+std::to_string(d.automatic_jobs)+" routed_jobs="+std::to_string(d.routed_jobs);});
+        if(automatic_jobs)out+="\npipeline jobs="+std::to_string(automatic_jobs)+" cached="+std::to_string(cache_hits);
         return out;
     }
 };

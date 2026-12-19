@@ -1,0 +1,37 @@
+# EXA programs are made of patterns and transformations.
+program FirstProgram {
+    rules {
+        Add(Zero, $y) => $y;
+        Add(Succ($x), $y) => Succ(Add($x, $y));
+        Tick($x) => Tick(Succ($x));
+        Job($x) => Complete;
+    }
+    slot result = Add(
+        Succ(Succ(Zero)),
+        Succ(Zero)
+    );
+    reduce result;
+    expect result == Succ(Succ(Succ(Zero)));
+    slot savedResult = @result;
+    set result = Add(@savedResult, Succ(Zero));
+    reduce result;
+    expect result == Succ(Succ(Succ(Succ(Zero))));
+    expect savedResult == Succ(Succ(Succ(Zero)));
+    slot counter = Tick(Zero);
+    repeat 3 {
+        apply counter;
+    }
+    expect counter == Tick(Succ(Succ(Succ(Zero))));
+    workers 4;
+    batchrepeat jobs = 50000 Job(Hello);
+    pipeline jobs into results;
+    pipeline jobs into again;
+    batchget results 0 into first;
+    expect first == Complete;
+    modstore saved batch results;
+    modstats;
+    modtrim;
+    modstats;
+    modload saved into restored;
+    batchshow restored 3;
+}

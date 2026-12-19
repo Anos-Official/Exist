@@ -11,7 +11,7 @@ void modifier_tests(){
         b.push("in",x);m.porter().publish("restored",m.banker().load("snapshot"));
         check(b.get("restored").size()==4096&&old.shares(b.snapshot("restored"))&&!old.shares(b.snapshot("in")),"Banker and Porter share batch snapshots with copy-on-write");
         data.set("src",DataBank::Buffer(10000,42));auto original=data.get("src");m.copy_data("src","dst");
-        check(data.get("dst")==original&&m.porter().transfers==2,"Porter transfers immutable typed value without copying payload");
+        check(data.get("dst")==original&&m.porter().transfers==3,"Porter transfers immutable typed value without copying payload");
         data.set("src",DataBank::Buffer{7});check(data.get("dst")==original,"Porter destination is isolated from source replacement");
         m.banker().store("typed",m.capture("data","dst"));data.drop("dst");
         m.porter().publish("recovered",m.banker().load("typed"));

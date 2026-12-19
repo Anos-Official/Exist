@@ -1,0 +1,42 @@
+Succ(Succ(Succ(Zero)))
+expect result passed
+Succ(Succ(Succ(Succ(Zero))))
+expect result passed
+expect savedResult passed
+Tick(Succ(Zero))
+Tick(Succ(Succ(Zero)))
+Tick(Succ(Succ(Succ(Zero))))
+expect counter passed
+batch items=50000 unique=1 matched=50000 tiles=0 native_calls=0 new_native_chunks=0
+batch items=50000 unique=1 matched=50000 tiles=0 native_calls=0 new_native_chunks=0
+expect first passed
+modifiers automatic=on
+Worker active=4 created=4 retired=0 peak=4
+  Worker#0 jobs=1 items=50000 broadcasts=1
+  Worker#1 jobs=0 items=0 broadcasts=0
+  Worker#2 jobs=0 items=0 broadcasts=0
+  Worker#3 jobs=0 items=0 broadcasts=0
+Banker active=4 created=4 retired=0 peak=4
+  Banker#0 keys=1 bytes=200000 writes=1 reads=0 hits=0 misses=0 batch_hits=0 batch_misses=0
+  Banker#1 keys=0 bytes=0 writes=0 reads=0 hits=0 misses=0 batch_hits=0 batch_misses=0
+  Banker#2 keys=0 bytes=0 writes=0 reads=0 hits=0 misses=0 batch_hits=0 batch_misses=0
+  Banker#3 keys=0 bytes=0 writes=0 reads=0 hits=0 misses=0 batch_hits=1 batch_misses=1
+Porter active=4 created=4 retired=0 peak=4
+  Porter#0 transfers=1 logical_bytes=200000
+  Porter#1 transfers=1 logical_bytes=200000
+  Porter#2 transfers=0 logical_bytes=0
+  Porter#3 transfers=0 logical_bytes=0
+Director active=4 created=4 retired=0 peak=4
+  Director#0 pending=0 delivered=0 emitted=0 auto_jobs=1 routed_jobs=0
+  Director#1 pending=0 delivered=0 emitted=0 auto_jobs=1 routed_jobs=0
+  Director#2 pending=0 delivered=0 emitted=0 auto_jobs=0 routed_jobs=0
+  Director#3 pending=0 delivered=0 emitted=0 auto_jobs=0 routed_jobs=0
+pipeline jobs=2 cached=1
+modifiers automatic=on
+Worker active=0 created=4 retired=4 peak=4
+Banker active=1 created=4 retired=3 peak=4
+  Banker#0 keys=1 bytes=200000 writes=1 reads=0 hits=0 misses=0 batch_hits=0 batch_misses=0
+Porter active=0 created=4 retired=4 peak=4
+Director active=0 created=4 retired=4 peak=4
+pipeline jobs=2 cached=1
+restored size=50000 [Complete, Complete, Complete, ...]

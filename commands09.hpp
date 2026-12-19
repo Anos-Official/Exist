@@ -9,19 +9,21 @@ struct Extensions09 {
         append(state.roots());append(flow.roots());append(searches.roots());append(systems.roots());append(journal.roots());append(events.roots());append(modifiers.roots());return out;
     }
     bool command(const std::string& cmd,Parser& p){
-        auto ground=[&](){return p.ground(p.expr());};
+        auto ground=[&](){return p.value();};
         auto require=[&](const std::string& word){if(p.name()!=word)throw std::runtime_error("expected "+word);};
         auto names=[&](){std::vector<std::string> out;do{out.push_back(p.name());}while(p.eat(","));return out;};
         auto print=[&](const std::string& str){std::cout<<str<<'\n';};
         if(cmd=="modifiers"){auto mode=p.name();p.end();if(mode!="on"&&mode!="off")throw std::runtime_error("expected on or off");modifiers.automatic=mode=="on";}
         else if(cmd=="modstats"){p.end();print(modifiers.stats());}
+        else if(cmd=="modtrim"){p.end();modifiers.maintenance(true);}
+        else if(cmd=="pipeline"){auto src=p.name();require("into");auto dest=p.name();p.end();modifiers.pipeline(src,dest);print(b.stats());}
         else if(cmd=="modstore"||cmd=="modemit"){
             auto name=p.name();
             auto packet=[&](){if(p.eat("="))return ModifierPacket(ground());auto kind=p.name();return modifiers.capture(kind,p.name());}();
-            p.end();if(cmd=="modstore")modifiers.banker().store(name,std::move(packet));else modifiers.director().emit(name,std::move(packet));
+            p.end();if(cmd=="modstore")modifiers.store(name,std::move(packet));else modifiers.director().emit(name,std::move(packet));
         }
-        else if(cmd=="modload"){auto key=p.name();require("into");auto dest=p.name();p.end();modifiers.porter().publish(dest,modifiers.banker().load(key));}
-        else if(cmd=="moddrop"){auto key=p.name();p.end();modifiers.banker().drop(key);}
+        else if(cmd=="modload"){auto key=p.name();require("into");auto dest=p.name();p.end();modifiers.porter().publish(dest,modifiers.load(key));}
+        else if(cmd=="moddrop"){auto key=p.name();p.end();modifiers.drop(key);}
         else if(cmd=="modmemo"){auto src=p.name();require("into");auto dest=p.name();p.end();s.set(dest,modifiers.banker().transform(s.get(src)));}
         else if(cmd=="modcopy"){auto kind=p.name(),src=p.name();require("into");auto dest=p.name();p.end();modifiers.copy(kind,src,dest);}
         else if(cmd=="modwork"){auto kind=p.name(),src=p.name();require("into");auto dest=p.name();p.end();auto out=modifiers.worker().execute(modifiers.capture(kind,src));modifiers.porter().publish(dest,out);}

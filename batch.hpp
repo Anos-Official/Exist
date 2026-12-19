@@ -236,6 +236,7 @@ public:
         explicit Snapshot(std::vector<Id> items):storage(std::make_shared<std::vector<Id>>(std::move(items))){}
         const std::vector<Id>& get()const{return *storage;}
         bool shares(const Snapshot& other)const{return storage==other.storage;}
+        const void* identity()const{return storage.get();}
     };
     BatchExecutor executor;
 private:

@@ -1,8 +1,8 @@
-# EXA 1.1 — Modifiers
+# EXA 1.2 — Modifiers
 The adaptive controller can provision four local specialized execution units.
 They are not external adapters, do not require host capabilities, and cannot
 publish outside the controller's existing slot/batch/data boundaries.
-There is at most one lazy instance of each role per script runtime.
+Each role has a controller-managed pool of up to eight instances. Provisioning is based on workload size and event backlog; the worker limit caps the desired pool width. Units are retired after 16 inactive instructions or explicitly with modtrim. Named Banker data migrates to retained storage, and active Director queues/routes survive trimming. Per-agent work is delegated across jobs while lane-level parallelism remains bounded by the shared worker pool.
 
 | Modifier | Specialization |
 |---|---|
@@ -12,7 +12,7 @@ There is at most one lazy instance of each role per script runtime.
 | Director | Bounded FIFO event routing, forwarding and explicit delivery budgets |
 
 Automatic delegation is enabled for the adaptive backend by default:
-* batchapply of at least 256 items uses Worker; nonuniform batches use the
+* batchapply of at least 256 items uses all four roles through a coordinated pipeline; nonuniform batches use the
   existing native/bytecode adaptive engine and lane pool. Uniform repeated
   exact handles use one pure rewrite and a contiguous broadcast.
 * fieldmap/fieldzip/floatmap/floatzip of at least 4096 cells use Worker and the
@@ -55,6 +55,8 @@ controller for validated publication.
 ```text
 modifiers on
 modstats
+modtrim
+pipeline SOURCE into DEST
 modstore KEY = Term(A)
 modstore KEY slot SLOT
 modstore KEY batch BATCH
@@ -108,3 +110,21 @@ Seven-run median on the release build:
   bytes to aliasing an immutable value, not physical memory bandwidth.
 
 Raw output is retained in RESULTS.txt and RESULTS_v1.1_*.txt.
+
+## Automatic pipeline in 1.2
+
+Director selects a route, Banker checks a bounded exact-snapshot memo,
+Worker executes when necessary, and Porter publishes the result. Only
+observed allocation-free rewrites are automatically memoized; intrinsic
+evaluation bypasses the memo. Results are invalidated on rule registration
+or collection. These automatic memos do not root term graphs. Each bank
+keeps at most one automatic batch entry; named storage retains the previous
+global budget. `pipeline` explicitly requests this route even for a small
+batch; the adaptive backend alone enables automatic reuse. Large numeric
+Field instructions still use their specialized Worker path, while pure
+copies use Porter without unnecessary computation.
+
+Instances are distinct execution sessions, not new OS threads. A single
+batch is executed by one selected Worker which uses the shared parallel lane
+pool; multiple Worker sessions and their plan caches are used across jobs.
+Directors preserve a shared FIFO ordering for explicit events.
