@@ -1,0 +1,25 @@
+# --run and --adaptive both enable the controller policy.
+workers 4
+rule Identity($x) => $x
+step Identity(A)
+step Identity(B)
+rule Start => Middle
+rule Middle => End
+run Start
+rule Resume(Tiny) => Commit(Done(Ok))
+thread a = Tiny
+thread b = Tiny
+pump 2
+depth Tree(A, B) until Missing
+batchrepeat many = 100000 Identity(Value)
+batchapply many
+batchshow many 3
+# Repeat the same real workload so the controller can compare strategies.
+rule Work(A, $x) => Out(A, $x)
+rule Work(B, $x) => Out(B, $x)
+batch jobs = [Work(A, X), Work(B, Y), Work(A, Z)]
+batchapply jobs into results
+batchapply jobs into results
+batchapply jobs into results
+batchshow results
+policy

@@ -211,6 +211,33 @@ struct Frontier {
         }
         if(ids.size()<2)return 0;
         if(ids.size()>std::numeric_limits<uint64_t>::max()-tick)throw std::runtime_error("logical clock exhausted");
+        std::optional<AdaptivePolicy::Decision> decision;
+        size_t active=worker_limit;bool use_native=true;
+        if(e.automatic()){
+            unsigned arities=0;for(auto id:ids)arities|=1u<<(tasks[id].slots.size()+1);
+            uint64_t key=policy_hash(policy_hash(arities,size_class(ids.size())),worker_limit);
+            key=policy_hash(key,Engine::key(a.nodes[tasks[ids.front()].continuation].tag,a.nodes[tasks[ids.front()].continuation].arity));
+            auto& profile=e.policy().profile(Family::Strand,key);
+            if(!profile.calls)for(size_t count=1;count<=4;++count)if(arities&(1u<<count))profile.work=std::max(profile.work,e.estimate(resume,count));
+            size_t cost=profile.work;uint32_t options=strategy_bit(Strategy::Serial);
+            bool enough=ids.size()>=8||cost>=64;
+            if(enough){
+                options|=parallel_options(false,worker_limit);
+                if(e.native_enabled&&cost>=8)options|=parallel_options(true,worker_limit);
+            }
+            auto preferred=Strategy::Serial;
+            if(enough&&ids.size()*cost>=512){
+                size_t width=ids.size()*cost>=4096?worker_limit:std::min<size_t>(worker_limit,2);
+                preferred=lane_strategy(e.native_enabled&&cost>=8,width);
+            }
+            decision=e.policy().choose(Family::Strand,key,options,preferred);
+            if(decision->mode==Strategy::Serial){
+                for(size_t i=0;i<ids.size();++i)ready.pop_front();
+                for(auto id:ids){++tick;turn(id);release_timers();}
+                e.policy().observe(*decision,ids.size());return ids.size();
+            }
+            active=strategy_lanes(decision->mode);use_native=strategy_native(decision->mode);
+        }
         wave_jobs.resize(ids.size());
         auto& jobs=wave_jobs;
         for(size_t i=0;i<ids.size();++i){
@@ -220,7 +247,7 @@ struct Frontier {
             job.native_calls=0;job.proposal.matched=false;job.proposal.error=nullptr;
             job.proposal.output.fill(0);job.proposal.staged.clear();
         }
-        pool().run(jobs);
+        pool().run(jobs,use_native,active);
         for(size_t i=0;i<ids.size();++i)ready.pop_front();
         ++stats.waves;stats.parallel_turns+=ids.size();stats.max_width=std::max<uint64_t>(stats.max_width,ids.size());
         for(size_t i=0;i<ids.size();++i){
@@ -229,6 +256,7 @@ struct Frontier {
             catch(const std::exception& error){fault(id,error);}
             release_timers();
         }
+        if(decision)e.policy().observe(*decision,ids.size());
         return ids.size();
     }
     Pump pump(size_t budget){

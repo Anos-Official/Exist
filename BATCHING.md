@@ -1,5 +1,7 @@
 # EXA v0.7 — bulk structural batches
 
+> v0.8: use `--native` to force the original native backend; `--run` now enables [adaptive execution](ADAPTIVE.md).
+
 A batch is a named flat array of immutable structural root handles, with no
 coroutine or task per item. The controller performs one ordered root rewrite
 on each input occurrence, preserving no-match inputs and result order.

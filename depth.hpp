@@ -55,12 +55,12 @@ struct Depth {
         if(result.state!=DepthState::Found){result.path.clear();result.ancestors.clear();}
         return result;
     }
-    DepthResult search(Id root,const Expr& goal,bool expand=false,size_t budget=1000,size_t levels=512){
+    DepthResult search_impl(Id root,const Expr& goal,bool expand,size_t budget,size_t levels,size_t active){
         parallel_branches=speculative_visits=0;
         if(!e.a.valid(root)||budget>1000000||levels>512)throw std::runtime_error("invalid depth root or limits");
         variables(goal);
         // Small budgets and explicit serial mode avoid synchronization.
-        if(!lanes||lanes->size()<2||budget<32||!levels||e.backend==Backend::Interpreted){
+        if(!lanes||active<2||lanes->size()<2||budget<32||!levels||e.backend==Backend::Interpreted){
             if(expand||e.backend==Backend::Interpreted)return serial_search(root,goal,expand,budget,levels);
             DepthLane lane(e);lane.run(root,goal,false,0,0,budget,levels);
             if(lane.error)std::rethrow_exception(lane.error);
@@ -97,7 +97,7 @@ struct Depth {
                     size_t old=winner.load(std::memory_order_relaxed);
                     while(i<old&&!winner.compare_exchange_weak(old,i,std::memory_order_relaxed)){}
                 }
-            });
+            },active);
             for(auto& lane:branches)speculative_visits+=lane.result.visits;
             bool truncated=false;
             for(size_t i=0;i<branch.arity;++i){
@@ -127,6 +127,34 @@ struct Depth {
             break;
         }
         prefix.path.clear();prefix.ancestors.clear();return prefix;
+    }
+    DepthResult search(Id root,const Expr& goal,bool expand=false,size_t budget=1000,size_t levels=512){
+        size_t limit=lanes?lanes->size():1;
+        if(!e.automatic())return search_impl(root,goal,expand,budget,levels,limit);
+        if(!e.a.valid(root)||budget>1000000||levels>512)throw std::runtime_error("invalid depth root or limits");
+        variables(goal);
+        // Bounded structural lookahead; no rule execution and no allocations.
+        size_t estimated=0;bool early=false;
+        if(!expand&&goal.var<0&&budget>=32&&levels){
+            auto probe=[&](auto&& self,Id id,size_t level)->void{
+                if(estimated>=64||early)return;
+                ++estimated;const auto& n=e.a.nodes[id];
+                if(n.tag==goal.tag&&n.arity==goal.args.size()){early=true;return;}
+                if(level==levels)return;
+                for(size_t i=0;i<n.arity;++i)self(self,n.args[i],level+1);
+            };probe(probe,root,0);
+        }
+        bool can=limit>1&&budget>=128&&levels>0&&goal.var<0&&
+            (expand?levels>=4:estimated==64&&!early);
+        const auto& n=e.a.nodes[root];
+        uint64_t key=policy_hash(Engine::key(n.tag,n.arity),goal.var<0?Engine::key(goal.tag,goal.args.size()):UINT32_MAX);
+        key=policy_hash(key,(size_class(budget)<<12)|(size_class(levels)<<7)|(limit<<1)|size_t(expand));
+        uint32_t options=strategy_bit(Strategy::Serial);
+        if(can)options|=parallel_options(false,std::min<size_t>(limit,4));
+        Strategy preferred=can?(expand&&budget<512?Strategy::Serial:lane_strategy(false,std::min<size_t>(limit,4))):Strategy::Serial;
+        auto decision=e.policy().choose(Family::Depth,key,options,preferred);
+        auto result=search_impl(root,goal,expand,budget,levels,strategy_lanes(decision.mode));
+        e.policy().observe(decision,result.visits);return result;
     }
     DepthResult edit(Slots& slots,const std::string& name,const Expr& goal,const Expr& replacement,size_t budget=1000,size_t levels=512){
         if(&slots.e!=&e)throw std::runtime_error("depth engine mismatch");

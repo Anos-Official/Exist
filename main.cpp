@@ -171,9 +171,13 @@ struct CompiledRule {
 
 };
 #include "native.hpp"
-enum class Backend {Native,Compiled,Interpreted};
+#include "adaptive.hpp"
+enum class Backend {Native,Compiled,Interpreted,Adaptive};
 struct Engine {
     Arena& a; Backend backend;
+    std::unique_ptr<AdaptivePolicy> adaptive;
+    AdaptivePolicy& policy(){if(!adaptive)adaptive=std::make_unique<AdaptivePolicy>();return *adaptive;}
+    bool automatic()const{return backend==Backend::Adaptive;}
     struct HotRule {unsigned calls=0;std::unique_ptr<NativeProgram> program;};
     std::vector<HotRule> material_hot,project_hot;
     size_t native_count=0,native_bytes=0,native_calls=0,fused_steps=0,group_calls=0;
@@ -228,6 +232,7 @@ struct Engine {
         rules.push_back(std::move(rule));code.push_back(std::move(compiled));material_hot.emplace_back();project_hot.emplace_back();atom_plans.clear();
         for(auto& entry:cache)entry.valid=false;
         for(auto& group:groups)group=HotGroup{};
+        if(adaptive)adaptive->invalidate();
     }
     bool match(const Expr& e,Id id,Bindings& b)const {
         if(e.var>=0){Id& slot=b[e.var];if(slot==NONE){slot=id;return true;}return a.equal(slot,id);}
@@ -247,7 +252,8 @@ struct Engine {
         if(!native_enabled)return nullptr;
         auto& hot=projected?project_hot[rule]:material_hot[rule];
         if(hot.program)return hot.program.get();
-        if(hot.calls<HOT_THRESHOLD&&++hot.calls==HOT_THRESHOLD&&native_count<MAX_NATIVE){
+        unsigned threshold=automatic()?1:HOT_THRESHOLD;
+        if(hot.calls<threshold&&++hot.calls==threshold&&native_count<MAX_NATIVE){
             hot.program=NativeProgram::compile(code[rule],projected);
             if(hot.program){++native_count;native_bytes+=hot.program->size;}else native_enabled=false;
         }
@@ -310,8 +316,61 @@ struct Engine {
         }return {};
     }
     std::optional<Id> rewrite_native(Id root){return rewrite_compiled(root,true);}
+    // Conservative work estimate, cached per scalar/projection shape. An
+    // equality test may traverse a large DAG, so weight it more heavily.
+    size_t estimate(Sym tag,size_t arity)const{
+        size_t cost=0;
+        auto add=[&](size_t i){
+            const auto& c=code[i];cost+=c.tests.size()+c.builds.size();
+            for(auto& t:c.tests)if(t.op==MatchOp::Equal)cost+=64;
+        };
+        if(auto bucket=lookup(tag,arity))for(auto i:*bucket)add(i);
+        for(auto i:wildcards)add(i);
+        return std::min<size_t>(cost,1000000);
+    }
+    Strategy scalar_strategy(Sym tag,size_t arity,Family family){
+        auto& p=policy().profile(family,key(tag,arity));
+        if(!p.calls)p.work=estimate(tag,arity);
+        if(p.calls<UINT32_MAX)++p.calls;
+        Strategy mode=Strategy::Bytecode;
+        if(family==Family::Scalar&&rules.size()<=2&&p.calls<=2&&p.work<=8)mode=Strategy::Interpret;
+        else if(native_enabled&&p.work>3&&p.calls>=(p.work>=32?16u:64u))mode=Strategy::Native;
+        policy().record(family,mode);return mode;
+    }
+    std::optional<Id> rewrite_adaptive(Id root){
+        if(!a.valid(root))throw std::runtime_error("invalid root");
+        const auto& n=a.nodes[root];
+        if(wildcards.empty()){
+            Id direct=NONE;const auto& selected=candidates_for(n,&direct);
+            if(direct!=NONE){++direct_hits;policy().record(Family::Scalar,Strategy::Direct);return direct;}
+            // A single root test (with distinct variables) proves a capture
+            // or constant result. Deep checks/repeated variables never skip.
+            if(selected.size()==1){
+                const auto& c=code[selected.front()];
+                if(c.tests.size()==1){
+                    const auto& t=c.tests.front();
+                    if(c.builds.empty()){
+                        if(c.result==0){policy().record(Family::Scalar,Strategy::Direct);return root;}
+                        if(c.result>=t.other&&c.result<t.other+t.arity){policy().record(Family::Scalar,Strategy::Direct);return n.args[c.result-t.other];}
+                    }
+                    if(c.builds.size()==1&&c.builds.front().constant!=NONE){
+                        policy().record(Family::Scalar,Strategy::Direct);return c.builds.front().constant;
+                    }
+                }
+            }
+            if(selected.empty()){policy().record(Family::Scalar,Strategy::Direct);return {};}
+            auto mode=scalar_strategy(n.tag,n.arity,Family::Scalar);
+            if(mode==Strategy::Interpret)return rewrite_interpreted(root);
+            for(auto id:selected)if(auto r=execute_rule(id,root,mode==Strategy::Native))return r;
+            return {};
+        }
+        auto mode=scalar_strategy(n.tag,n.arity,Family::Scalar);
+        if(mode==Strategy::Interpret)return rewrite_interpreted(root);
+        return rewrite_compiled(root,mode==Strategy::Native,false);
+    }
     std::optional<Id> rewrite(Id root){
         if(backend==Backend::Interpreted)return rewrite_interpreted(root);
+        if(automatic())return rewrite_adaptive(root);
         return rewrite_compiled(root,backend==Backend::Native,backend==Backend::Native);
     }
     NativeProgram* group_program(Sym tag,size_t count,Sym out_tag,size_t out_count){
@@ -320,7 +379,8 @@ struct Engine {
         auto& group=groups[(uint64_t(in)*31+out)%groups.size()];
         if(group.input!=in||group.output!=out){group=HotGroup{};group.input=in;group.output=out;}
         if(group.program)return group.program.get();
-        if(group.calls<HOT_THRESHOLD&&++group.calls==HOT_THRESHOLD&&native_count<MAX_NATIVE){
+        unsigned threshold=automatic()?1:HOT_THRESHOLD;
+        if(group.calls<threshold&&++group.calls==threshold&&native_count<MAX_NATIVE){
             auto bucket=lookup(tag,count);if(!bucket||bucket->size()<2||bucket->size()>16)return nullptr;
             std::vector<const CompiledRule*> parts;
             for(auto i:*bucket){const auto& c=code[i];if(!c.projectable(out_tag,out_count))return nullptr;parts.push_back(&c);}
@@ -340,7 +400,8 @@ struct Engine {
             Node n=a.nodes[*result];if(n.tag!=out_tag||n.arity!=out_count)throw std::runtime_error("projection result shape mismatch");return n.args;
         };
         if(backend==Backend::Interpreted||!wildcards.empty())return fallback();
-        if(backend==Backend::Native)if(auto fn=group_program(tag,count,out_tag,out_count)){
+        bool use_native=backend==Backend::Native||(automatic()&&scalar_strategy(tag,count,Family::Projection)==Strategy::Native);
+        if(use_native)if(auto fn=group_program(tag,count,out_tag,out_count)){
             for(size_t j=0;j<count;++j)native_context.input[j]=args[j];
             ++native_calls;++group_calls;Id status=call_native(*fn);if(status==NONE)return {};
             std::array<Id,4> out{};for(size_t j=0;j<out_count;++j)out[j]=native_context.output[j];return out;
@@ -348,7 +409,7 @@ struct Engine {
         for(auto i:candidates_for(root)){
             const auto& c=code[i];if(!c.projectable(out_tag,out_count))return fallback();
             std::array<Id,4> out{};
-            if(backend==Backend::Native)if(auto fn=hot_program(i,true)){
+            if(use_native)if(auto fn=hot_program(i,true)){
                 const auto& first=c.tests.front();for(size_t j=0;j<count;++j)scratch[first.other+j]=root.args[j];
                 ++native_calls;Id status=call_native(*fn);
                 if(status!=NONE){for(size_t j=0;j<out_count;++j)out[j]=native_context.output[j];return out;}continue;
@@ -385,9 +446,9 @@ struct Engine {
     Id normalize(Id root,size_t limit=1000){
         if(!a.valid(root))throw std::runtime_error("invalid root");
         for(size_t i=0;i<limit;++i){
-            if(backend==Backend::Native)if(auto plan=atom_plan(root)){
+            if(backend==Backend::Native||automatic())if(auto plan=atom_plan(root)){
                 if(plan->steps>=limit-i)throw std::runtime_error("rewrite budget exhausted");
-                fused_steps+=plan->steps;return plan->end;
+                fused_steps+=plan->steps;if(automatic()&&plan->steps)policy().record(Family::Normalize,Strategy::Fusion);return plan->end;
             }
             auto next=step(root);if(!next)return root;root=*next;
         }throw std::runtime_error("rewrite budget exhausted");
@@ -494,6 +555,7 @@ void differential_tests(){
     e.add(p(a,"Pair",{v(0),v(1)}),p(a,"PairResult",{v(1),v(0)}));
     e.add(p(a,"Pair",{v(0)}),v(0));
     e.add(p(a,"Wrap",{v(0)}),p(a,"Nested",{p(a,"Box",{v(0)}),v(0)}));
+    Engine adaptive_engine(a,Backend::Adaptive);for(const auto& rule:e.rules)adaptive_engine.add(rule.before,rule.after);
     Id zero=a.atom("0"),one=a.atom("1"),nil=a.atom("Nil");
     std::vector<Id> pool{zero,one,nil};uint32_t rng=12345;
     for(int i=0;i<300;++i){Id child=pool[random_step(rng)%pool.size()];pool.push_back(a.term("Box",{child}));}
@@ -506,10 +568,11 @@ void differential_tests(){
         case 3:root=a.term("Wrap",{l});break;
         default:root=a.term("Unmatched",{l,r});break;
         }
-        auto x=e.rewrite_interpreted(root),y=e.rewrite_compiled(root),z=e.rewrite_native(root);
-        if(x.has_value()!=y.has_value()||x.has_value()!=z.has_value()||(x&&(!a.equal(*x,*y)||!a.equal(*x,*z))))throw std::runtime_error("differential mismatch");
+        auto x=e.rewrite_interpreted(root),y=e.rewrite_compiled(root),z=e.rewrite_native(root),w=adaptive_engine.rewrite(root);
+        if(x.has_value()!=y.has_value()||x.has_value()!=z.has_value()||x.has_value()!=w.has_value()||
+           (x&&(!a.equal(*x,*y)||!a.equal(*x,*z)||!a.equal(*x,*w))))throw std::runtime_error("differential mismatch");
     }
-    check(true,"2,000 native/bytecode/interpreted differential cases");
+    check(true,"2,000 adaptive/native/bytecode/interpreted differential cases");
     if(e.native_enabled)check(e.native_count>0&&e.native_calls>0,"hot rules executed generated x64 machine code");
     else std::cout<<"SKIP: native x64 unavailable; bytecode fallback tested\n";
     // Distinct allocations that have the same structure must still compare equal.
@@ -686,6 +749,7 @@ void chain_benchmark(size_t repeats){
 #include "concurrency_tests.hpp"
 #include "parallel_tests.hpp"
 #include "batch_tests.hpp"
+#include "adaptive_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct Parser {
     Arena& a; const std::string& line; size_t pos=0;
@@ -699,7 +763,7 @@ struct Parser {
     void end(){ws();if(pos<line.size()&&line[pos]!='#')throw std::runtime_error("unexpected trailing input");}
     Id ground(const Expr& x){if(x.var>=0)throw std::runtime_error("run requires ground term");std::vector<Id> child;for(const auto& c:x.args)child.push_back(ground(c));return a.make(x.tag,child);}
 };
-void run_file(const std::string& path,Backend backend=Backend::Native){
+void run_file(const std::string& path,Backend backend=Backend::Adaptive){
     std::ifstream in(path);if(!in)throw std::runtime_error("cannot open "+path);
     Arena a;Engine e(a,backend);Slots slots{e,{}};Frontier frontier(slots);Batches batches(e);std::string line;size_t n=0;
     while(std::getline(in,line)){++n;Parser p(a,line);p.ws();if(p.pos==line.size()||line[p.pos]=='#')continue;
@@ -793,6 +857,8 @@ void run_file(const std::string& path,Backend backend=Backend::Native){
             else if(command=="cancel")std::cout<<(frontier.cancel(id)?"cancelled":"no change")<<'\n';
             else frontier.forget(id);
         }
+        else if(command=="policy"){p.end();std::cout<<(e.automatic()?e.policy().summary():"adaptive disabled (explicit backend)")<<'\n';}
+        else if(command=="policyreset"){p.end();if(e.automatic())e.policy().reset();}
         else if(command=="frontier"){p.end();std::cout<<frontier.summary()<<'\n';}
         else if(command=="tasks"){p.end();for(size_t i=0;i<frontier.tasks.size();++i)if(!frontier.tasks[i].name.empty())std::cout<<frontier.describe(i)<<'\n';}
         else if(command=="collect"){p.end();std::cout<<"reclaimed "<<frontier.collect(batches.roots())<<" nodes; live "<<a.live()<<'\n';}
@@ -801,8 +867,13 @@ void run_file(const std::string& path,Backend backend=Backend::Native){
     }
 }
 int main(int argc,char** argv){try{
-    if(argc==3&&(std::string(argv[1])=="--run"||std::string(argv[1])=="--interpret"||std::string(argv[1])=="--bytecode")){run_file(argv[2],std::string(argv[1])=="--run"?Backend::Native:std::string(argv[1])=="--bytecode"?Backend::Compiled:Backend::Interpreted);return 0;}
-    if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--bytecode file|--interpret file]");
-    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
-    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);
+    if(argc==3){
+        std::string mode=argv[1];
+        if(mode=="--run"||mode=="--adaptive"||mode=="--native"||mode=="--interpret"||mode=="--bytecode"){
+            run_file(argv[2],mode=="--native"?Backend::Native:mode=="--bytecode"?Backend::Compiled:mode=="--interpret"?Backend::Interpreted:Backend::Adaptive);return 0;
+        }
+    }
+    if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--adaptive file|--native file|--bytecode file|--interpret file]");
+    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);adaptive_benchmark(n);
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

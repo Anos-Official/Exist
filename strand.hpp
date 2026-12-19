@@ -44,7 +44,7 @@ public:
         revision=engine.code.size();attempted=true;
         for(auto& v:groups)v.clear();
         code_bytes=0;
-        if(engine.backend!=Backend::Native||!engine.native_enabled||!engine.wildcards.empty())return;
+        if((engine.backend!=Backend::Native&&!engine.automatic())||!engine.native_enabled||!engine.wildcards.empty())return;
         std::vector<Chunk*> pending;
         for(size_t count=1;count<=4;++count){
             const auto* bucket=engine.lookup(resume,count);
@@ -71,7 +71,7 @@ public:
         }catch(...){/* allocation failure retains portable group execution */}
         for(auto& g:groups)for(auto& chunk:g)if(chunk.program){++compiled_chunks;code_bytes+=chunk.program->size;}
     }
-    void plan(StrandJob& job)const{
+    void plan(StrandJob& job,bool use_native=true)const{
         const auto* bucket=engine.lookup(resume,job.count);
         if(!bucket)return;
         std::array<Id,MAX_REGS> regs;
@@ -94,7 +94,7 @@ public:
             p.matched=true;return true;
         };
         const auto& group=groups[job.count];
-        if(!group.empty()){
+        if(use_native&&!group.empty()){
             NativeContext ctx{&engine.a,arena.nodes.data(),regs.data(),{},{},{},{},&p.staged};
             for(size_t j=0;j<job.count;++j)ctx.input[j]=job.input[j];
             for(const auto& chunk:group){
@@ -107,11 +107,11 @@ public:
             }
         }else for(auto i:*bucket)if(portable(engine.code[i]))return;
     }
-    void run(std::vector<StrandJob>& batch){
-        prepare();
+    void run(std::vector<StrandJob>& batch,bool use_native=true,size_t limit=SIZE_MAX){
+        if(use_native)prepare();
         lanes.run(batch.size(),[&](size_t i){
-            auto& job=batch[i];try{plan(job);}catch(...){job.proposal.error=std::current_exception();}
-        });
+            auto& job=batch[i];try{plan(job,use_native);}catch(...){job.proposal.error=std::current_exception();}
+        },limit);
         for(auto& job:batch)native_calls+=job.native_calls;
     }
 };

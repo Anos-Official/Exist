@@ -1,5 +1,7 @@
 # EXA v0.6 — parallel native lowering and parallel Depth
 
+> v0.8: use `--native` to force the original native backend; `--run` now enables [adaptive execution](ADAPTIVE.md).
+
 ## Native Strands
 
 The controller owns a persistent lane pool (1–8 lanes including the

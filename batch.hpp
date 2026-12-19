@@ -12,10 +12,10 @@ class BatchExecutor {
         std::vector<size_t> rules;
         // Chunks of contiguous source-priority rules.
         std::vector<std::unique_ptr<NativeProgram>> native;
-        bool attempted=false;
+        bool attempted=false;size_t seen=0;
     };
     std::unordered_map<uint32_t,std::unique_ptr<Group>> groups;
-    size_t revision=SIZE_MAX,native_cache_chunks=0,native_cache_bytes=0;
+    size_t revision=SIZE_MAX,native_cache_chunks=0,native_cache_bytes=0,invocation=0;
     struct Item {Id root,result=NONE;const Group* group=nullptr;bool matched=false;};
     struct Tile {
         std::vector<Node> staged;
@@ -34,7 +34,7 @@ class BatchExecutor {
         return g;
     }
     void prepare(const std::vector<Group*>& pending,LanePool& lanes){
-        if(e.backend!=Backend::Native||!e.native_enabled)return;
+        if(!e.native_enabled)return;
         struct Request {Group* group;size_t offset;};
         std::vector<Request> requests;
         for(auto* g:pending){
@@ -70,7 +70,7 @@ class BatchExecutor {
             }
         }catch(...){/* portable fallback */}
     }
-    void plan(Item& item,Tile& tile,std::array<Id,MAX_REGS>& regs,NativeContext& ctx)const{
+    void plan(Item& item,Tile& tile,std::array<Id,MAX_REGS>& regs,NativeContext& ctx,bool use_native)const{
         const Arena& arena=e.a;
         item.result=item.root;
         auto portable=[&](size_t id){
@@ -94,7 +94,7 @@ class BatchExecutor {
             return;
         }
         const auto& g=*item.group;
-        if(g.native.empty()){for(auto id:g.rules)if(portable(id))return;return;}
+        if(!use_native||g.native.empty()){for(auto id:g.rules)if(portable(id))return;return;}
         for(size_t k=0;k<g.native.size();++k){
             if(g.native[k]){
                 regs[0]=item.root;++tile.calls;
@@ -122,24 +122,55 @@ public:
             if(index[root]==NONE){index[root]=static_cast<Id>(items.size());items.push_back({root});}
         }
         stats.unique=items.size();
+        std::optional<AdaptivePolicy::Decision> decision;
+        bool use_native=e.backend==Backend::Native;
+        size_t active=lanes.size();
+        if(e.automatic()){
+            size_t cost=0;uint64_t shape=0;
+            size_t samples=std::min<size_t>(items.size(),8);
+            std::array<uint32_t,8> sampled_keys{};std::array<size_t,8> sampled_costs{};
+            for(size_t i=0;i<samples;++i){
+                const auto& n=e.a.nodes[items[i*items.size()/samples].root];
+                auto k=Engine::key(n.tag,n.arity);shape=policy_hash(shape,k);
+                size_t j=0;while(j<i&&sampled_keys[j]!=k)++j;
+                sampled_keys[i]=k;sampled_costs[i]=j<i?sampled_costs[j]:e.estimate(n.tag,n.arity);
+                cost+=sampled_costs[i];
+            }
+            cost/=samples;
+            uint64_t key=policy_hash(shape,(size_class(items.size())<<12)|(size_class(cost)<<5)|active);
+            key=policy_hash(key,size_class(input.size()));
+            uint32_t options=strategy_bit(Strategy::Bytecode);
+            if(e.native_enabled&&(cost>=8||items.size()>=256))options|=strategy_bit(Strategy::Native);
+            if(items.size()>=512&&items.size()*cost>=4096){
+                options|=parallel_options(false,active);
+                if(e.native_enabled)options|=parallel_options(true,active);
+            }
+            auto preferred=Strategy::Bytecode;
+            if(e.native_enabled&&cost>=16&&items.size()>=32)
+                preferred=lane_strategy(true,items.size()>=2048&&items.size()*cost>=32768?active:1);
+            else if(items.size()>=2048&&items.size()*cost>=32768)preferred=lane_strategy(false,active);
+            decision=e.policy().choose(Family::Batch,key,options,preferred);
+            use_native=strategy_native(decision->mode);active=strategy_lanes(decision->mode);
+        }
         if(e.backend==Backend::Interpreted){
             for(auto& item:items){auto next=e.rewrite_interpreted(item.root);item.result=next.value_or(item.root);item.matched=bool(next);}
         }else{
             // Cache by root shape. Overflow uses direct read-only indexed
             // dispatch without storing a group per shape.
-            std::vector<Group*> pending;
+            std::vector<Group*> pending;++invocation;
+            auto mark=[&](Group* g){if(use_native&&!g->attempted&&g->seen!=invocation){g->seen=invocation;pending.push_back(g);}};
             uint32_t previous=UINT32_MAX;const Group* cached=nullptr;
             for(auto& item:items){
                 const auto& n=e.a.nodes[item.root];auto key=Engine::key(n.tag,n.arity);
                 if(key==previous){item.group=cached;continue;}
                 previous=key;
                 auto found=groups.find(key);
-                if(found!=groups.end()){item.group=cached=found->second.get();continue;}
+                if(found!=groups.end()){item.group=cached=found->second.get();mark(found->second.get());continue;}
                 if(groups.size()==MAX_GROUPS){item.group=cached=nullptr;continue;}
                 auto group=std::make_unique<Group>(make_group(n));item.group=cached=group.get();
-                pending.push_back(group.get());groups.emplace(key,std::move(group));
+                mark(group.get());groups.emplace(key,std::move(group));
             }
-            prepare(pending,lanes);
+            if(use_native)prepare(pending,lanes);
             std::vector<Tile> tiles;
             std::vector<Id> remap;
             // Bound temporary construction to at most 262144 nodes per
@@ -154,9 +185,9 @@ public:
                     try{
                         std::array<Id,MAX_REGS> regs;
                         NativeContext ctx{&e.a,e.a.nodes.data(),regs.data(),{},{},{},{},&tile.staged};
-                        for(size_t i=begin+t*TILE;i<std::min(begin+(t+1)*TILE,end);++i)plan(items[i],tile,regs,ctx);
+                        for(size_t i=begin+t*TILE;i<std::min(begin+(t+1)*TILE,end);++i)plan(items[i],tile,regs,ctx,use_native);
                     }catch(...){tile.error=std::current_exception();}
-                });
+                },active);
                 // Check every lane before importing anything in this block.
                 for(auto& tile:tiles)if(tile.error)std::rethrow_exception(tile.error);
                 for(size_t t=0;t<count;++t){
@@ -174,6 +205,7 @@ public:
         }
         std::vector<Id> result;result.reserve(input.size());
         for(auto root:input){const auto& item=items[index[root]];result.push_back(item.result);stats.matched+=item.matched;}
+        if(decision)e.policy().observe(*decision,items.size());
         return result;
     }
 };
