@@ -1,0 +1,6 @@
+build/
+exa
+exa.exe
+*.obj
+*.o
+*.pdb

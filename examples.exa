@@ -1,0 +1,14 @@
+# Rules are loaded in order; first matching rule wins.
+rule Add(Zero, $b) => $b
+rule Add(S($a), $b) => S(Add($a, $b))
+run Add(S(S(Zero)), S(Zero))
+
+# Exchange across two logical systems in one root update.
+rule World(Packet($data), $inbox) => World(Empty, Cons($data, $inbox))
+run World(Packet(Hello), Nil)
+
+# Define a previously unknown operation using structural matching.
+rule Flip(On) => Off
+rule Flip(Off) => On
+run Flip(On)
+step Add(S(Zero), S(Zero))
