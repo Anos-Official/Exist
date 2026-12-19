@@ -1,6 +1,6 @@
 # EXA 0.5: Strands and Depth
 
-> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
+> For current syntax and semantics, use the [complete EXA 1.4.1 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
 
 > v0.6 extends the design below with [native Strands and parallel Depth](PARALLEL.md); the v0.5 worker and traversal limitations are historical.
 

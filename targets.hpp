@@ -26,14 +26,34 @@ public:
 #include <vector>
 #include <stdexcept>
 #include <cctype>
+#include <cstdlib>
 #include <cmath>
 #include <limits>
 #include <sstream>
 #include <iomanip>
+inline double parse_float(const std::string& text){
+    size_t i=0;if(i<text.size()&&(text[i]=='+'||text[i]=='-'))++i;
+    bool digit=false,nonzero=false;
+    auto digits=[&](){while(i<text.size()&&text[i]>='0'&&text[i]<='9'){digit=true;nonzero|=text[i]!='0';++i;}};
+    digits();if(i<text.size()&&text[i]=='.'){++i;digits();}
+    if(!digit)throw std::runtime_error("invalid float literal");
+    if(i<text.size()&&(text[i]=='e'||text[i]=='E')){++i;if(i<text.size()&&(text[i]=='+'||text[i]=='-'))++i;size_t start=i;while(i<text.size()&&text[i]>='0'&&text[i]<='9')++i;if(i==start)throw std::runtime_error("invalid float exponent");}
+    if(i!=text.size())throw std::runtime_error("invalid float literal");
+    char* end=nullptr;double value=std::strtod(text.c_str(),&end);
+    if(end!=text.c_str()+text.size()||!std::isfinite(value)||(value==0&&nonzero))throw std::runtime_error("float literal out of range");
+    return value;
+}
+bool packed_tag(const std::string& tag){return tag.rfind("I64.",0)==0||tag.rfind("F64.",0)==0||tag.rfind("B1.",0)==0;}
+std::string canonical(std::string tag){
+ if(tag.rfind("I64.",0)==0){auto t=tag.substr(4);size_t used=0;auto n=std::stoll(t,&used);if(used!=t.size())throw std::runtime_error("integer literal");return "I64."+std::to_string(n);}
+ if(tag.rfind("F64.",0)==0){auto n=parse_float(tag.substr(4));if(n==0)n=0;std::ostringstream out;out<<"F64."<<std::setprecision(std::numeric_limits<double>::max_digits10)<<n;return out.str();}
+ if(tag.rfind("B1.",0)==0&&tag!="B1.true"&&tag!="B1.false")throw std::runtime_error("boolean literal");
+ return tag;
+}
 using Id=uint32_t; constexpr Id NONE=UINT32_MAX;
 struct N{std::string tag;std::vector<Id> c;};
 std::vector<N> nodes;
-Id make(std::string tag,std::initializer_list<Id> args){if(nodes.size()>=1000000)throw std::runtime_error("node budget");nodes.push_back({tag,args});return Id(nodes.size()-1);}
+Id make(std::string tag,std::initializer_list<Id> args){if(nodes.size()>=1000000)throw std::runtime_error("node budget");if(packed_tag(tag)&&args.size())throw std::runtime_error("packed scalar children");nodes.push_back({canonical(tag),args});return Id(nodes.size()-1);}
 bool test(Id id,const std::string& tag,size_t n){return nodes.at(id).tag==tag&&nodes.at(id).c.size()==n;}
 bool eq(Id a,Id b,unsigned d=0){if(d>512)throw std::runtime_error("depth");if(a==b)return true;auto& x=nodes[a];auto& y=nodes[b];if(x.tag!=y.tag||x.c.size()!=y.c.size())return false;for(size_t i=0;i<x.c.size();++i)if(!eq(x.c[i],y.c[i],d+1))return false;return true;}
 )EXA";
@@ -64,7 +84,7 @@ Id compute(Id root){
   return value(type,std::to_string(z));
  }
  if(type=="F64"||type=="Float"){
-  size_t u=0,v=0;double i=std::stod(a,&u),j=std::stod(b,&v);if(u!=a.size()||v!=b.size()||!std::isfinite(i)||!std::isfinite(j))throw std::runtime_error("float literal");
+  double i=parse_float(a),j=parse_float(b);
   if(op=="eq")return boolean(i==j);if(op=="ne")return boolean(i!=j);if(op=="lt")return boolean(i<j);if(op=="le")return boolean(i<=j);if(op=="gt")return boolean(i>j);if(op=="ge")return boolean(i>=j);
   double z;if(op=="add")z=i+j;else if(op=="sub")z=i-j;else if(op=="mul")z=i*j;else if(op=="div")z=i/j;else throw std::runtime_error("operation");
   if(!std::isfinite(z))throw std::runtime_error("nonfinite");std::ostringstream o;o<<std::setprecision(std::numeric_limits<double>::max_digits10)<<z;return value(type,o.str());
@@ -97,9 +117,9 @@ Id compute(Id root){
         o<<"constexpr bool typed_enabled="<<(e.intrinsics?"true":"false")<<";\n";
         o<<R"EXA(Id step(Id root,unsigned depth=0){if(depth>512)throw std::runtime_error("depth");Id n=rewrite(root);if(n!=NONE)return n;N copy=nodes[root];bool gate=typed_enabled&&copy.tag=="Gate"&&copy.c.size()==3;for(size_t i=0;i<(gate?1:copy.c.size());++i){n=step(copy.c[i],depth+1);if(n!=NONE){copy.c[i]=n;if(nodes.size()>=1000000)throw std::runtime_error("node budget");nodes.push_back(copy);return Id(nodes.size()-1);}}if(gate)throw std::runtime_error("Gate condition did not resolve to a Boolean");return NONE;}
 void ws(const std::string& s,size_t& i){while(i<s.size()&&std::isspace(static_cast<unsigned char>(s[i])))++i;}
-Id parse(const std::string& s,size_t& i,size_t d=0){if(d>64)throw std::runtime_error("depth");ws(s,i);size_t start=i;while(i<s.size()&&(std::isalnum(static_cast<unsigned char>(s[i]))||s[i]=='_'||s[i]=='.'||s[i]=='-'||s[i]=='+'))++i;if(start==i)throw std::runtime_error("expected tag");N n{s.substr(start,i-start),{}};ws(s,i);if(i<s.size()&&s[i]=='('){++i;ws(s,i);if(i<s.size()&&s[i]!=')')for(;;){if(n.c.size()==4)throw std::runtime_error("arity");n.c.push_back(parse(s,i,d+1));ws(s,i);if(i==s.size()||s[i]!=',')break;++i;}if(i==s.size()||s[i++]!=')')throw std::runtime_error("expected )");}if(nodes.size()>=1000000)throw std::runtime_error("node budget");nodes.push_back(n);return Id(nodes.size()-1);}
+Id parse(const std::string& s,size_t& i,size_t d=0){if(d>64)throw std::runtime_error("depth");ws(s,i);size_t start=i;while(i<s.size()&&(std::isalnum(static_cast<unsigned char>(s[i]))||s[i]=='_'||s[i]=='.'||s[i]=='-'||s[i]=='+'))++i;if(start==i)throw std::runtime_error("expected tag");N n{canonical(s.substr(start,i-start)),{}};ws(s,i);if(i<s.size()&&s[i]=='('){++i;ws(s,i);if(i<s.size()&&s[i]!=')')for(;;){if(n.c.size()==4)throw std::runtime_error("arity");n.c.push_back(parse(s,i,d+1));ws(s,i);if(i==s.size()||s[i]!=',')break;++i;}if(i==s.size()||s[i++]!=')')throw std::runtime_error("expected )");}if(nodes.size()>=1000000)throw std::runtime_error("node budget");if(packed_tag(n.tag)&&!n.c.empty())throw std::runtime_error("packed scalar children");nodes.push_back(n);return Id(nodes.size()-1);}
 std::string show(Id id,unsigned d=0){if(d>512)throw std::runtime_error("depth");auto& n=nodes[id];std::string s=n.tag;if(!n.c.empty()){s+='(';for(size_t i=0;i<n.c.size();++i){if(i)s+=", ";s+=show(n.c[i],d+1);}s+=')';}return s;}
-int main(int argc,char** argv){try{if(argc!=2)throw std::runtime_error("usage: program TERM");std::string s=argv[1];size_t i=0;Id root=parse(s,i);ws(s,i);if(i!=s.size())throw std::runtime_error("trailing input");for(size_t turns=0;turns<1000;++turns){Id n=step(root);if(n==NONE){std::cout<<show(root)<<'\n';return 0;}root=n;}throw std::runtime_error("rewrite budget exhausted");}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{if(argc!=2)throw std::runtime_error("usage: program TERM");std::string s=argv[1];size_t i=0;Id root=parse(s,i);ws(s,i);if(i!=s.size())throw std::runtime_error("trailing input");for(size_t turns=0;turns<=1000;++turns){Id n=step(root);if(n==NONE){std::cout<<show(root)<<'\n';return 0;}if(turns==1000)break;root=n;}throw std::runtime_error("rewrite budget exhausted");}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
 )EXA";
         auto text=o.str();return Bytes(text.begin(),text.end());
     }

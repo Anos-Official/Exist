@@ -29,7 +29,7 @@ def main():
         for name in ("examples","scheduler","concurrency","parallel","batch","adaptive","feature09","feature091"):
             out = cli(HERE / f"{name}.exa", mode)
             if name == "feature091":
-                for expected in ("Box(End(A))","Same(A)","Different(A, B)","audit confirmed 1","Int(42)","50500.000000","Result","buffer bytes=3"):
+                for expected in ("Box(End(A))","Same(A)","Different(A, B)","audit confirmed 1","Int(42)","50500","Result","buffer bytes=3"):
                     assert expected in out, (mode,expected,out)
             print(f"PASS: {mode} {name}.exa")
     with tempfile.TemporaryDirectory() as temp:

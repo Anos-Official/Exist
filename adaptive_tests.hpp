@@ -37,7 +37,7 @@ void adaptive_tests(){
         e.add(p(a,"Start"),p(a,"Mid"));e.add(p(a,"Mid"),p(a,"End"));
         auto start=a.atom("Start");
         check(e.normalize(start)==a.atom("End")&&e.policy().counts[static_cast<size_t>(Family::Normalize)][static_cast<size_t>(Strategy::Fusion)]==1,"adaptive normalization selects safe fusion");
-        bool failed=false;try{e.normalize(start,2);}catch(const std::exception&){failed=true;}
+        bool failed=false;try{e.normalize(start,1);}catch(const std::exception&){failed=true;}
         check(failed,"adaptive fusion keeps logical step budget");
     }
     {

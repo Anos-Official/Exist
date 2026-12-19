@@ -1,0 +1,101 @@
+intrinsics on
+rule A => B
+resolve exact = A within 1
+expect exact == B
+resolve zero = B within 0
+expect zero == B
+slot tiny = F64.5e-324
+assert Compute(gt,@tiny,F64.0) is B1.true
+data precise = float 1e-10
+datashow precise
+datatoslot precise into packed
+expect packed == F64.1e-10
+slottodata packed into roundtrip
+dataop same eq precise roundtrip
+datatoslot same into sameTerm
+expect sameTerm == B1.true
+data text = string "hello world\n"
+datatoslot text into encoded
+expect encoded == Text.68656c6c6f20776f726c640a
+slottodata encoded into decoded
+dataop textSame eq text decoded
+datatoslot textSame into result
+expect result == B1.true
+data bytes = buffer "ab"
+datatoslot bytes into byteTerm
+expect byteTerm == Bytes.6162
+slottodata byteTerm into bytes2
+hostcall reverse bytes2 reversed
+datatoslot reversed into reverseTerm
+expect reverseTerm == Bytes.6261
+
+slot operation = add
+slot lhs = I64.4
+slot rhs = I64.5
+flowinput op on operation
+flowinput l on lhs
+flowinput r on rhs
+flownode calculated = Compute on op,l,r
+flowrun calculated into value
+expect value == I64.9
+intrinsics off
+flowrun calculated into raw
+expect raw == Compute(add,I64.4,I64.5)
+intrinsics on
+flowrun calculated into value
+expect value == I64.9
+batch values = [I64.1,I64.2,I64.3]
+rule AddUp($x,$y) => Compute(add,$x,$y)
+fold values using AddUp from I64.0 into total resolved
+expect total == I64.6
+
+slot score = I64.5
+rule Resume(Test,$s) => Commit(Gate(Compute(ge,$s,I64.5),Done(Yes),Done(No)),$s)
+thread test = Test on score
+pump 1
+join test into choice
+expect choice == Yes
+rule Resume(Sleep) => Commit(After(I64.1,Finish))
+rule Resume(Finish) => Commit(Done(OK))
+spawn sleeping = Sleep
+pump 2
+join sleeping into slept
+expect slept == OK
+
+floatfield f 2 2 1.5
+floatset f 0 1 2.5
+floatget f 0 1 picked
+datatoslot picked into pickedTerm
+expect pickedTerm == F64.2.5
+floatregion f corner 0 1 1 1
+floatsum corner c
+datatoslot c into ct
+expect ct == F64.2.5
+floatstencil f stencil
+floatget stencil 0 0 v
+datatoslot v into st
+expect st == F64.5.5
+floatfield identity 2 2 0
+floatset identity 0 0 1
+floatset identity 1 1 1
+floatmatmul f identity product
+floatget product 0 1 v
+datatoslot v into matrix
+expect matrix == F64.2.5
+floatfield kernel 1 1 2
+floatconvolve f kernel conv
+floatget conv 0 1 v
+datatoslot v into convolved
+expect convolved == F64.5
+
+module Scoped
+rule Check(Item($x)) => Compute(ge,$x,I64.3)
+rule Rank(Item($x)) => $x
+search constrained = Tree(Item(I64.1),Item(I64.4)) until Item($n) bfs constraint
+searchpump constrained 100
+searchget constrained into found
+expect found == Item(I64.4)
+searchcancel constrained
+module global
+slot ordinary = Outside
+expect ordinary == Outside

@@ -1,6 +1,6 @@
 # EXA 0.9 — architecture expansion
 
-> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
+> For current syntax and semantics, use the [complete EXA 1.4.1 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
  
 For the follow-up and updated boundaries, see [FEATURES091.md](FEATURES091.md).
 

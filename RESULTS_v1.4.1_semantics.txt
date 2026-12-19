@@ -1,0 +1,8 @@
+PASS: 1.4.1 semantic example --run
+PASS: 1.4.1 semantic example --native
+PASS: 1.4.1 semantic example --bytecode
+PASS: 1.4.1 semantic example --interpret
+PASS: typed image mode, slot input and explicit mode restoration
+PASS: legacy rule images retain intrinsic-off semantics
+PASS: search rebase invalidates intrinsic-mode-dependent memo
+PASS: typed Rank normalizes result and orders candidates

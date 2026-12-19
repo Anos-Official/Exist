@@ -1,6 +1,8 @@
-# EXA 1.4 — Exchange Architecture (Exist)
+# EXA 1.4.1 — Exchange Architecture (Exist)
 
-**Start here:** [Complete EXA 1.4 Language Reference](LANGUAGE.md) — every command, literal, evaluation rule, typed operation, context and error contract in one manual. [Tutorial](TUTORIAL.md) is the learning path. Older feature notes are historical; the complete reference takes precedence.
+**Start here:** [Complete EXA 1.4.1 Language Reference](LANGUAGE.md) — every command, literal, evaluation rule, typed operation, context and error contract in one manual. [Tutorial](TUTORIAL.md) is the learning path. Older feature notes are historical; the complete reference takes precedence.
+
+EXA 1.4.1 fixes semantic and interoperability gaps: exact rewrite budgets, typed data bridges, intrinsic-aware Flow/search caches, typed images, float Field parity, module reset, and task Gate directives. Run `semantic141.exa`; see [SEMANTICS141.md](SEMANTICS141.md) for migration notes.
 
 EXA 1.4 adds resolved structural control flow, lazy Gates, bounded numeric loops, explicit normalization, computed batch indexes and snapshot-safe batch replacement. See [GATES.md](GATES.md) and `gates.exa`.
 

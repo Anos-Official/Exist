@@ -4,7 +4,7 @@
 // are skipped. Publication of caches occurs after a complete successful run.
 class Flow {
     Slots& s;BatchExecutor batch;
-    struct NodeDef {std::string name,slot;Sym tag=0;std::vector<size_t> deps;Id cached=NONE;std::vector<Id> inputs;size_t revision=SIZE_MAX;};
+    struct NodeDef {std::string name,slot;Sym tag=0;std::vector<size_t> deps;Id cached=NONE;std::vector<Id> inputs;size_t revision=SIZE_MAX;bool typed=false;};
     std::vector<NodeDef> nodes;
     std::unordered_map<std::string,size_t> ids;
 public:
@@ -38,7 +38,7 @@ public:
                 auto& node=nodes[i];
                 if(!node.slot.empty()){result[i]=s.get(node.slot);continue;}
                 for(auto dep:node.deps)inputs[i].push_back(result[dep]);
-                if(node.cached!=NONE&&node.revision==s.e.code.size()&&node.inputs==inputs[i]){result[i]=node.cached;++reused;continue;}
+                if(node.cached!=NONE&&node.revision==s.e.code.size()&&node.typed==s.e.intrinsics&&node.inputs==inputs[i]){result[i]=node.cached;++reused;continue;}
                 jobs.push_back(s.e.a.make(node.tag,inputs[i]));destinations.push_back(i);
             }
             if(!jobs.empty()){
@@ -47,7 +47,7 @@ public:
             }
         }
         for(size_t i=0;i<n;++i)if(needed[i]){
-            nodes[i].cached=result[i];nodes[i].inputs=std::move(inputs[i]);nodes[i].revision=s.e.code.size();
+            nodes[i].cached=result[i];nodes[i].inputs=std::move(inputs[i]);nodes[i].revision=s.e.code.size();nodes[i].typed=s.e.intrinsics;
         }
         return result[target];
     }
@@ -58,6 +58,6 @@ public:
     void clear(){nodes.clear();ids.clear();}
     std::string summary()const{return "flow evaluated="+std::to_string(evaluated)+" reused="+std::to_string(reused)+" batches="+std::to_string(waves);}
 };
-inline Id fold(Engine& e,const std::vector<Id>& items,Sym tag,Id seed){
-    Id acc=seed;for(auto item:items){Id input[]={acc,item};auto result=e.rewrite(e.a.make(tag,input,2));if(!result)throw std::runtime_error("fold rule did not match");acc=*result;}return acc;
+inline Id fold(Engine& e,const std::vector<Id>& items,Sym tag,Id seed,bool resolved=false){
+    Id acc=resolved?e.normalize(seed):seed;for(auto item:items){Id input[]={acc,item};auto result=e.rewrite(e.a.make(tag,input,2));if(!result)throw std::runtime_error("fold rule did not match");acc=resolved?e.normalize(*result):*result;}return acc;
 }

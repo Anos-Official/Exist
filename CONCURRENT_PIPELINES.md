@@ -1,6 +1,6 @@
 # EXA 1.3 — Cooperative Modifier teams and concurrent pipelines
 
-> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
+> For current syntax and semantics, use the [complete EXA 1.4.1 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
 
 ## Use
 

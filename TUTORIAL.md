@@ -1,6 +1,6 @@
 # Learn EXA
 
-> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This tutorial is a learning path; the reference covers every command.
+> For current syntax and semantics, use the [complete EXA 1.4.1 language reference](LANGUAGE.md). This tutorial is a learning path; the reference covers every command.
 
 EXA is a language for describing **what a piece of information becomes**.
 Instead of starting with an instruction such as "move a register" or
@@ -391,6 +391,28 @@ resolve lastIndex = Compute(sub, @count, I64.1)
 batchset letters @lastIndex = D
 batchget letters @lastIndex into lastLetter
 expect lastLetter == D
+```
+
+### Moving typed data between systems
+
+The DataBank is separate from structural slots. Use the explicit bridge
+to turn a scalar into a typed term and back.
+
+```exa
+data precise = float 0.0000000001
+datatoslot precise into preciseTerm
+expect preciseTerm == F64.1e-10
+slottodata preciseTerm into restoredPrecise
+```
+
+For numeric folding, resolve each accumulator before using it for the
+next item.
+
+```exa
+rule SumStep($a,$b) => Compute(add,$a,$b)
+batch amounts = [I64.1,I64.2,I64.3]
+fold amounts using SumStep from I64.0 into sumAmount resolved
+expect sumAmount == I64.6
 ```
 
 ## 12. Build a complete program

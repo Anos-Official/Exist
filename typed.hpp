@@ -67,8 +67,7 @@ inline std::optional<Id> typed_intrinsic(Arena& a,Id root){
         return result(type,std::to_string(DataBank::arithmetic(l,r,op)));
     }
     if(type=="Float"){
-        size_t lu=0,ru=0;auto l=std::stod(lhs,&lu),r=std::stod(rhs,&ru);
-        if(lu!=lhs.size()||ru!=rhs.size()||!std::isfinite(l)||!std::isfinite(r))throw std::runtime_error("invalid floating operand");
+        auto l=parse_float(lhs),r=parse_float(rhs);
         if(auto result=compare(l,r))return boolean(*result);
         double v=0;
         if(op=="add")v=l+r;else if(op=="sub")v=l-r;else if(op=="mul")v=l*r;else if(op=="div")v=l/r;else throw std::runtime_error("unknown float operation");

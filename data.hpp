@@ -83,6 +83,12 @@ public:
     static int64_t arithmetic(int64_t a,int64_t b,std::string_view op){return arithmetic(a,b,arithmetic_op(op));}
     void compute(const std::string& dest,const std::string& op,const std::string& x,const std::string& y){
         auto a=get(x),b=get(y);
+        if(a->data.index()!=b->data.index())throw std::runtime_error("data type mismatch");
+        auto comparison=[&](auto l,auto r)->std::optional<bool>{if(op=="eq")return l==r;if(op=="ne")return l!=r;if(op=="lt")return l<r;if(op=="le")return l<=r;if(op=="gt")return l>r;if(op=="ge")return l>=r;return {};};
+        if(auto i=std::get_if<int64_t>(&a->data)){if(auto c=comparison(*i,std::get<int64_t>(b->data))){set(dest,*c);return;}}
+        if(auto f=std::get_if<double>(&a->data)){if(auto c=comparison(*f,std::get<double>(b->data))){set(dest,*c);return;}}
+        if(auto i=std::get_if<bool>(&a->data)){if(op=="eq"||op=="ne"){set(dest,op=="eq"?*i==std::get<bool>(b->data):*i!=std::get<bool>(b->data));return;}}
+        if(auto t=std::get_if<std::string>(&a->data)){if(op=="eq"||op=="ne"){set(dest,op=="eq"?*t==std::get<std::string>(b->data):*t!=std::get<std::string>(b->data));return;}}
         if(auto i=std::get_if<int64_t>(&a->data)){set(dest,arithmetic(*i,std::get<int64_t>(b->data),op));return;}
         if(auto f=std::get_if<double>(&a->data)){
             double g=std::get<double>(b->data),r=0;
@@ -163,6 +169,27 @@ public:
         for(auto& err:errors)if(err)std::rethrow_exception(err);
         set(dst,std::move(out));
     }
+    void float_put(const std::string& name,size_t r,size_t c,double value){
+        auto out=as<FloatField>(name);if(r>=out.rows||c>=out.cols||!std::isfinite(value))throw std::runtime_error("float field bounds or value");out.cells[r*out.cols+c]=value;set(name,std::move(out));
+    }
+    void float_region(const std::string& src,const std::string& dest,size_t r,size_t c,size_t rows,size_t cols){
+        const auto& f=as<FloatField>(src);if(r>f.rows||c>f.cols||!rows||!cols||rows>f.rows-r||cols>f.cols-c)throw std::runtime_error("float field region out of bounds");
+        FloatField out{rows,cols,{}};out.cells.reserve(rows*cols);for(size_t i=0;i<rows;++i)out.cells.insert(out.cells.end(),f.cells.begin()+(r+i)*f.cols+c,f.cells.begin()+(r+i)*f.cols+c+cols);set(dest,std::move(out));
+    }
+    void float_transform(const std::string& src,const std::string& other,const std::string& dest,const std::string& op,LanePool& lanes){
+        const auto& a=as<FloatField>(src);const FloatField* b=op=="floatstencil"?nullptr:&as<FloatField>(other);
+        FloatField out=a;
+        if(op=="floatmatmul"){if(a.cols!=b->rows||a.rows>MAX/b->cols||a.rows*b->cols>100000000/a.cols)throw std::runtime_error("matrix shape or work budget");out={a.rows,b->cols,std::vector<double>(a.rows*b->cols)};}
+        if(op=="floatconvolve"&&(b->rows%2==0||b->cols%2==0||b->rows>15||b->cols>15||a.cells.size()>100000000/b->cells.size()))throw std::runtime_error("convolution shape or budget");
+        tiles(out.cells.size(),lanes,[&](size_t i){
+            size_t r=i/out.cols,c=i%out.cols;double v=0;
+            if(op=="floatmatmul"){for(size_t k=0;k<a.cols;++k)v+=a.cells[r*a.cols+k]*b->cells[k*b->cols+c];}
+            else if(op=="floatstencil"){v=a.cells[i];if(r)v+=a.cells[i-a.cols];if(r+1<a.rows)v+=a.cells[i+a.cols];if(c)v+=a.cells[i-1];if(c+1<a.cols)v+=a.cells[i+1];}
+            else{for(size_t y=0;y<b->rows;++y)for(size_t x=0;x<b->cols;++x){auto yy=int64_t(r)+int64_t(y)-int64_t(b->rows/2),xx=int64_t(c)+int64_t(x)-int64_t(b->cols/2);if(yy>=0&&xx>=0&&yy<int64_t(a.rows)&&xx<int64_t(a.cols))v+=a.cells[size_t(yy)*a.cols+size_t(xx)]*b->cells[(b->rows-y-1)*b->cols+b->cols-x-1];}}
+            if(!std::isfinite(v))throw std::runtime_error("nonfinite field result");
+            out.cells[i]=v;
+        });set(dest,std::move(out));
+    }
     double float_sum(const std::string& src)const{double out=0;for(auto x:as<FloatField>(src).cells)out+=x;if(!std::isfinite(out))throw std::runtime_error("nonfinite field sum");return out;}
     void record_set(const std::string& src,const std::string& key,const std::string& value,const std::string& dest){auto r=as<Record>(src);r.insert_or_assign(key,get(value));set(dest,std::move(r));}
     void record(const std::string& name,const std::vector<std::pair<std::string,std::string>>& fields){Record out;for(auto& x:fields)if(!out.emplace(x.first,get(x.second)).second)throw std::runtime_error("duplicate record field");set(name,std::move(out));}
@@ -176,7 +203,7 @@ public:
         auto value=get(n);return std::visit([](auto& x)->std::string{
             using T=std::decay_t<decltype(x)>;
             if constexpr(std::is_same_v<T,int64_t>)return std::to_string(x);
-            else if constexpr(std::is_same_v<T,double>)return std::to_string(x);
+            else if constexpr(std::is_same_v<T,double>){std::ostringstream out;out<<std::setprecision(std::numeric_limits<double>::max_digits10)<<x;return out.str();}
             else if constexpr(std::is_same_v<T,bool>)return x?"true":"false";
             else if constexpr(std::is_same_v<T,std::string>)return x;
             else if constexpr(std::is_same_v<T,Buffer>)return "buffer bytes="+std::to_string(x.size());

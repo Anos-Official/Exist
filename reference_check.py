@@ -62,7 +62,7 @@ run @run
                          "expect balance passed", "expect painted passed",
                          "expect combined passed", "expect tree passed",
                          "expect firstHit passed", "expect secondHit passed",
-                         "hello world", "18\n28\n8.000000"):
+                         "hello world", "18\n28\n8"):
             assert expected in out, (backend, expected, out)
         print(f"PASS: {len(examples)} reference examples ({backend})")
         out = run(backend, literal).stdout
@@ -80,7 +80,7 @@ run @run
         ("intrinsics on; run Compute(mod,I64.10,I64.3)", "unknown arithmetic operation"),
         ("intrinsics on; run Compute(eq,I64.1,Int(1))", "typed operand mismatch"),
         ("rule Forever => Forever; run Forever within 10", "rewrite budget exhausted"),
-        ("rule A => B; run A within 1", "rewrite budget exhausted"),
+        ("rule A => B; run A within 0", "rewrite budget exhausted"),
         ("intrinsics on; run Gate(I64.2,A,B)", "Gate condition"),
         ("data d = int 1; modwork data d into o", "Worker requires term or batch packet"),
     ]:

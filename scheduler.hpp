@@ -151,7 +151,7 @@ struct Frontier {
     void clean_ready(){while(!ready.empty()&&tasks[ready.front()].state!=TaskState::Ready)ready.pop_front();}
     uint64_t delay(Id id)const{
         const Node& n=a.nodes.at(id);if(n.arity)throw std::runtime_error("After delay must be an integer atom");
-        const auto& value=a.labels[n.tag];uint64_t result=0;
+        auto value=a.labels[n.tag];if(value.rfind("I64.",0)==0)value=value.substr(4);uint64_t result=0;
         if(value.empty())throw std::runtime_error("invalid delay");
         for(char c:value){if(c<'0'||c>'9')throw std::runtime_error("After delay must be an integer atom");
             result=result*10+static_cast<unsigned>(c-'0');if(result>1000000000ull)throw std::runtime_error("After delay exceeds limit");}
@@ -172,6 +172,14 @@ struct Frontier {
     void finish_commit(TaskId id,Id directive,const Id* values){
         auto& t=tasks[id];
             Node control=a.nodes[directive];
+            if(e.intrinsics&&control.arity==3&&a.labels[control.tag]=="Gate"){
+                // Resolve just the decision, preserving the selected directive's raw payload.
+                size_t budget=1000;
+                while(control.arity==3&&a.labels[control.tag]=="Gate"){
+                    if(!budget--)throw std::runtime_error("task Gate budget exhausted");
+                    auto next=e.step(directive);if(!next)throw std::runtime_error("task Gate did not resolve");directive=*next;control=a.nodes[directive];
+                }
+            }
             // Validate the complete continuation directive BEFORE any publication.
             TaskState next;Id next_term=NONE,child=NONE;uint64_t due=0;
             std::string child_name;std::vector<std::string> child_slots;TaskId join=SIZE_MAX;

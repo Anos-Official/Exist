@@ -46,6 +46,18 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 #endif
+inline double parse_float(const std::string& text){
+    size_t i=0;if(i<text.size()&&(text[i]=='+'||text[i]=='-'))++i;
+    bool digit=false,nonzero=false;
+    auto digits=[&](){while(i<text.size()&&text[i]>='0'&&text[i]<='9'){digit=true;nonzero|=text[i]!='0';++i;}};
+    digits();if(i<text.size()&&text[i]=='.'){++i;digits();}
+    if(!digit)throw std::runtime_error("invalid float literal");
+    if(i<text.size()&&(text[i]=='e'||text[i]=='E')){++i;if(i<text.size()&&(text[i]=='+'||text[i]=='-'))++i;size_t start=i;while(i<text.size()&&text[i]>='0'&&text[i]<='9')++i;if(i==start)throw std::runtime_error("invalid float exponent");}
+    if(i!=text.size())throw std::runtime_error("invalid float literal");
+    char* end=nullptr;double value=std::strtod(text.c_str(),&end);
+    if(end!=text.c_str()+text.size()||!std::isfinite(value)||(value==0&&nonzero))throw std::runtime_error("float literal out of range");
+    return value;
+}
 using Id=uint32_t; using Sym=uint32_t;
 constexpr Id NONE=UINT32_MAX;
 constexpr Sym TAG_FREE=(1u<<29)-1;
@@ -78,8 +90,7 @@ struct Arena {
             std::memcpy(&bits,&n,8);return "I64."+std::to_string(n);
         }
         if(text.rfind("F64.",0)==0){
-            size_t used=0;auto tail=text.substr(4);double n=std::stod(tail,&used);
-            if(used!=tail.size()||!std::isfinite(n))throw std::runtime_error("invalid F64 literal");
+            auto tail=text.substr(4);double n=parse_float(tail);
             if(n==0)n=0;
             std::memcpy(&bits,&n,8);
             std::ostringstream out;out<<"F64."<<std::setprecision(std::numeric_limits<double>::max_digits10)<<n;return out.str();
@@ -691,18 +702,18 @@ struct Engine {
     }
     Id normalize(Id root,size_t limit=1000){
         if(!a.valid(root))throw std::runtime_error("invalid root");
-        for(size_t i=0;i<limit;++i){
+        for(size_t i=0;i<=limit;++i){
             if(auto trace=observed(root,limit-i)){root=trace->first;i+=trace->second-1;continue;}
             if(backend==Backend::Native||automatic())if(auto plan=atom_plan(root)){
-                if(plan->steps>=limit-i)throw std::runtime_error("rewrite budget exhausted");
+                if(plan->steps>limit-i)throw std::runtime_error("rewrite budget exhausted");
                 fused_steps+=plan->steps;if(automatic()&&plan->steps)policy().record(Family::Normalize,Strategy::Fusion);return plan->end;
             }
             if(backend!=Backend::Interpreted)if(auto plan=trace_plan(root)){
-                if(plan->steps<limit-i)if(auto next=execute_trace(*plan,root)){
+                if(plan->steps<=limit-i)if(auto next=execute_trace(*plan,root)){
                     root=*next;i+=plan->steps-1;++trace_hits;trace_steps+=plan->steps;continue;
                 }
             }
-            auto next=step(root);if(!next)return root;root=*next;
+            auto next=step(root);if(!next)return root;if(i==limit)break;root=*next;
         }throw std::runtime_error("rewrite budget exhausted");
     }
 };
@@ -954,7 +965,7 @@ void performance_tests(){
     check(other!=cell3&&records.show(cell3)=="Cell(Token)","hot record cache invalidates on reclamation");
     Engine chain(a);chain.add(p(a,"A"),p(a,"B"));chain.add(p(a,"B"),p(a,"C"));Id start=a.atom("A"),end=a.atom("C");
     check(chain.normalize(start)==end&&chain.fused_steps==2&&chain.step(start)==a.atom("B"),"fusion preserves observable single-step transitions");
-    bool budget=false;try{chain.normalize(start,2);}catch(const std::runtime_error&){budget=true;}
+    bool budget=false;try{chain.normalize(start,1);}catch(const std::runtime_error&){budget=true;}
     check(budget,"fused chain retains logical step budget");
     chain.add(p(a,"C"),p(a,"D"));check(chain.normalize(start)==a.atom("D"),"fused plans invalidated by new rules");
     // A nonterminating atom cycle must not be treated as a terminal result.
@@ -1054,6 +1065,7 @@ void chain_benchmark(size_t repeats){
 #include "source.hpp"
 #include "language_tests.hpp"
 #include "modifier_concurrent_tests.hpp"
+#include "semantic141_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct ModuleAccess{
     std::map<std::string,std::set<std::string>> exports,hidden;
@@ -1081,7 +1093,7 @@ struct Parser {
         Expr x{-1,symbol(literal),{}};if(eat("(")){if(!eat(")")){do{if(x.args.size()>=4)throw std::runtime_error("arity exceeds four");x.args.push_back(expr(depth+1,(a.labels[x.tag]=="Compute"&&x.args.empty())||a.labels[x.tag]=="Bool"));}while(eat(","));if(!eat(")"))throw std::runtime_error("expected )");}}return x;}
     Sym symbol(bool literal=false){
         auto text=name();
-        static const std::set<std::string> protocol{"Resume","Commit","ResumeTxn","CommitTxn","TxnCons","TxnNil","Yield","Wait","After","Done","Fork","Join","Joined","JoinFailed","World","Expand","Branch","Rank","Pulse","Count","Compute","Int","Float","Bool","Gate"};
+        static const std::set<std::string> protocol{"Resume","Commit","ResumeTxn","CommitTxn","TxnCons","TxnNil","Yield","Wait","After","Done","Fork","Join","Joined","JoinFailed","World","Expand","Branch","Rank","Pulse","Count","Compute","Int","Float","Bool","Gate","Check","True","False"};
         static const std::set<std::string> builtin_literals{"add","sub","mul","div","eq","ne","lt","le","gt","ge","and","or","xor","true","false"};
         if(!(literal&&builtin_literals.count(text))&&!module.empty()&&text.find('.')==std::string::npos&&!protocol.count(text)&&!std::isdigit(static_cast<unsigned char>(text.front()))&&text.front()!='-')text=module+"."+text;
         if(access&&!Arena::scalar_name(text))access->check(module,text);
@@ -1089,7 +1101,7 @@ struct Parser {
     }
     bool more(){ws();return pos<line.size()&&line[pos]!='#';}
     size_t number(size_t maximum=1000000){
-        auto text=name();size_t used=0;auto n=std::stoull(text,&used);if(used!=text.size()||n>maximum)throw std::runtime_error("number out of range");return static_cast<size_t>(n);
+        auto text=name();if(text.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("expected unsigned integer");size_t used=0;auto n=std::stoull(text,&used);if(used!=text.size()||n>maximum)throw std::runtime_error("number out of range");return static_cast<size_t>(n);
     }
     int64_t integer(){return Searches::integer(name());}
     std::string quoted(){
@@ -1154,7 +1166,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
             }else pc=matches?pc+1:pc+instruction.jump;
             ext.modifiers.maintenance();continue;
         }
-        if(command=="module"){scope=p.name();p.end();}
+        if(command=="module"){scope=p.name();p.end();if(scope=="global")scope.clear();}
         else if(command=="import"){auto file=p.quoted();p.end();load(source.parent_path()/file);}
         else if(command=="export"||command=="private"){
             if(scope.empty())throw std::runtime_error("module declaration required");
@@ -1242,7 +1254,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
             p.end();frontier.spawn(name,expression,std::move(deps),command=="thread"||command=="threadtransaction",command=="transaction"||command=="threadtransaction");
         }
         else if(command=="workers"){
-            auto value=p.name();size_t used=0;auto count=std::stoull(value,&used);
+            auto value=p.name();if(value.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("expected unsigned integer");size_t used=0;auto count=std::stoull(value,&used);
             if(used!=value.size()||count<1||count>8)throw std::runtime_error("workers must be 1..8");
             p.end();frontier.workers(static_cast<size_t>(count));
         }
@@ -1250,7 +1262,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
             auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");
             std::vector<Id> items;
             if(command=="batchrepeat"){
-                auto n=p.name();size_t used=0;auto count=std::stoull(n,&used);
+                auto n=p.name();if(n.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("expected unsigned integer");size_t used=0;auto count=std::stoull(n,&used);
                 if(used!=n.size()||count>BatchExecutor::MAX_ITEMS)throw std::runtime_error("invalid batch count");
                 auto item=p.value();items.assign(static_cast<size_t>(count),item);
             }else{
@@ -1287,7 +1299,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
         }
         else if(command=="batchshow"){
             auto name=p.name();size_t limit=32;p.ws();
-            if(p.pos<p.line.size()&&p.line[p.pos]!='#'){auto n=p.name();size_t used=0;auto count=std::stoull(n,&used);
+            if(p.pos<p.line.size()&&p.line[p.pos]!='#'){auto n=p.name();if(n.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("expected unsigned integer");size_t used=0;auto count=std::stoull(n,&used);
                 if(used!=n.size()||count>BatchExecutor::MAX_ITEMS)throw std::runtime_error("invalid batch display count");
                 limit=static_cast<size_t>(count);}
             p.end();std::cout<<batches.describe(name,limit)<<'\n';
@@ -1301,7 +1313,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
             auto goal=p.expr();std::optional<Expr> replacement;
             if(p.eat("=>"))replacement=p.expr();
             bool expand=false;size_t budget=1000,levels=512;
-            auto number=[&](size_t maximum){auto value=p.name();size_t used=0;auto n=std::stoull(value,&used);if(used!=value.size()||n>maximum)throw std::runtime_error("invalid depth limit");return static_cast<size_t>(n);};
+            auto number=[&](size_t maximum){auto value=p.name();if(value.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("expected unsigned integer");size_t used=0;auto n=std::stoull(value,&used);if(used!=value.size()||n>maximum)throw std::runtime_error("invalid depth limit");return static_cast<size_t>(n);};
             for(;;){p.ws();if(p.pos==p.line.size()||p.line[p.pos]=='#')break;
                 auto option=p.name();
                 if(option=="expand")expand=true;
@@ -1317,7 +1329,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
         }
         else if(command=="pump"){
             p.ws();size_t budget=1000;
-            if(p.pos<p.line.size()&&p.line[p.pos]!='#'){auto value=p.name();size_t used=0;auto n=std::stoull(value,&used);if(used!=value.size()||n>1000000)throw std::runtime_error("pump budget must be 0..1000000");budget=static_cast<size_t>(n);}
+            if(p.pos<p.line.size()&&p.line[p.pos]!='#'){auto value=p.name();if(value.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("expected unsigned integer");size_t used=0;auto n=std::stoull(value,&used);if(used!=value.size()||n>1000000)throw std::runtime_error("pump budget must be 0..1000000");budget=static_cast<size_t>(n);}
             p.end();auto result=frontier.pump(budget);ext.tape.verify("pump "+std::to_string(budget),std::to_string(result.turns)+":"+std::to_string(result.tick)+":"+std::to_string(result.idle));std::cout<<"pump turns="<<result.turns<<" tick="<<result.tick<<" "<<(result.idle?"idle":"pending")<<'\n';
         }
         else if(command=="task"||command=="wake"||command=="cancel"||command=="forget"){
@@ -1357,6 +1369,6 @@ int main(int argc,char** argv){try{
         }
     }
     if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--adaptive file|--native file|--bytecode file|--interpret file] [--allow-files ROOT] [--allow-loopback PORT] [--adapter NAME PATH]");
-    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();feature092_tests();perf10_tests();modifier_tests();language_tests();modifier_concurrent_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();feature092_tests();perf10_tests();modifier_tests();language_tests();modifier_concurrent_tests();semantic141_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
     size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);adaptive_benchmark(n);modifier_benchmark();modifier_concurrent_benchmark();
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -1,6 +1,6 @@
-# EXA 1.4 — Complete Language and Command Reference
+# EXA 1.4.1 — Complete Language and Command Reference
 
-This is the authoritative reference for the EXA 1.4 **controller CLI**.
+This is the authoritative reference for the EXA 1.4.1 **controller CLI**.
 It describes what the shipped runtime accepts, not a proposed syntax.
 [TUTORIAL.md](TUTORIAL.md) teaches the language in order; older feature
 documents are historical and may describe earlier behavior. If they
@@ -64,8 +64,7 @@ ARITH       = "add" | "sub" | "mul" | "div"
 - N is a nonnegative decimal integer token, subject to the bounds given
   below. SIGNED is a decimal signed int64 token. FLOAT is a finite
   numeric token parsed as a double; see §2. QUOTED is a double-quoted string; FILE is a QUOTED path.
-  A few underlying unsigned parsers accept odd signed spellings; do not
-  rely on them. Bounds apply after parsing.
+  Unsigned source arguments reject signs, including -0. Bounds apply after parsing.
 - Newlines and semicolons separate statements outside parentheses and
   brackets. A newline inside parentheses/brackets or immediately after
   a trailing = or => continues a statement. Comments begin with # outside
@@ -90,8 +89,7 @@ ARITH       = "add" | "sub" | "mul" | "div"
 EXA has two separate value systems. Structural terms live in slots,
 batches, tasks, rules, channels, Flow, and search. DataBank values
 (created with `data`, `field`, etc.) live in a separately named bank.
-Neither @data nor $capture reads a DataBank value. There is no automatic
-conversion between these systems.
+Neither @data nor $capture reads a DataBank value. Use explicit lossless scalar/text/buffer bridges datatoslot and slottodata; arrays and records stay in the DataBank.
 
 | Input | Meaning |
 | --- | --- |
@@ -110,15 +108,10 @@ conversion between these systems.
 
 A decimal float can use an integer part, decimal point and optional
 exponent, e.g. `0.5`, `1e-10`, `-2.5E+3`. The supported conventional
-portable forms are decimal and scientific notation. The runtime passes
-the numeric text through C++ `stoll` (base 10) or `stod`, requiring
-the whole token and a finite double. Therefore accepted edge spellings
-also depend on those functions and the tokenizer. E.g. the leading plus
+portable forms are decimal and scientific notation. Integers use decimal parsing; floats require a complete decimal or scientific token and a finite double. Representable subnormals are accepted; overflow and nonzero literals rounded to zero are rejected. E.g. the leading plus
 is not accepted for `Float(+1)` or a standalone data number; it is
 accepted after the packed prefix in `F64.+1`. A leading negative decimal
-point without a digit (`-.5`) isn't a valid NAME start. Avoid relying
-on implementation-specific hexadecimal floating spellings or subnormal
-underflow behavior.
+point without a digit (`-.5`) isn't a valid NAME start. Hexadecimal float spellings are rejected. F64.5e-324 is valid (the smallest positive representable double).
 
 Packed prefixes I64., F64., B1. are reserved at the arena level: an invalid
 suffix errors at construction, and packed atoms cannot have children.
@@ -273,9 +266,7 @@ applymany NAME_LIST
   terms; @ reads the current immutable slot root. resolve normalizes
   before creating/replacing the destination. show displays raw value.
 - run and resolve accept normalization budgets 0–1,000,000 (default
-  1,000); reduce uses 1,000. The budget includes a final no-match probe:
-  with a budget of 1, even a single successful rewrite exhausts it.
-  A zero budget always fails normalization. step does not take a budget.
+  1,000); reduce uses 1,000. The budget counts successful rewrites, not the final no-match probe. A one-rewrite normal form succeeds within 1; within 0 succeeds only for an already-normal term. step does not take a budget.
 - expect compares the existing raw slot with raw VALUE; assert normalizes
   VALUE and matches a pattern. Neither stores the result.
 - exchange applies a single focused rewrite to World(oldA,oldB), expecting
@@ -478,7 +469,7 @@ For zero dependencies use TxnNil. The directive must be one of:
 | --- | --- |
 | Yield(next) | Requeue this task for a later turn |
 | Wait(next) | Park until an attached slot changes or a manual wake |
-| After(N,next) | Sleep for N logical ticks (plain integer atom, 0–1,000,000,000) |
+| After(N,next) | Sleep for N logical ticks (plain or packed I64 integer atom, 0–1,000,000,000) |
 | Done(result) | Finish and retain result |
 | Fork(parentNext,childNext) | Continue parent and spawn child with inherited dependencies/mode/group/priority; generated name parent.serial |
 | Join(taskName,next) | Wait for named task; successful result resumes as Joined(result,next), failure as JoinFailed(next) |
@@ -487,9 +478,7 @@ An unmatched Resume parks until slot changes, manual wake or rule additions.
 The scheduler validates Commit's arity, the entire directive and new slots
 before ordinary logical publication. A wrong shape faults the task; it does
 not terminate the entire script. Join cycles fault. A task's own changes do
-not wake itself. A root rewrite may return a raw Compute as a new slot
-value, but the scheduler does not reduce it; a structural Gate returned
-as the directive itself is not a valid Commit directive in 1.4.
+not wake itself. A root rewrite may return raw Compute as a new slot value. The scheduler does not generally reduce payloads. With intrinsics enabled, a Gate in directive position progresses only until selecting a valid directive; its rejected branch is not evaluated. The selected directive payload remains raw.
 
 ```exa
 slot number = I64.10
@@ -593,7 +582,7 @@ flownode NODE = SYMBOL [on NAME_LIST]
 flowrun NODE [into SLOT]
 flowshow NODE
 flowclear
-fold BATCH using SYMBOL from VALUE into SLOT
+fold BATCH using SYMBOL from VALUE into SLOT [resolved]
 ```
 
 Flow is an ordered dependency graph, up to 10,000 uniquely named nodes.
@@ -607,14 +596,11 @@ nodes are reused by exact input handles and rule revision; dependent
 layers may execute in parallel. Successful runs publish caches and
 optionally place the target value in a slot. flowshow displays the last
 evaluated cached value, not a fresh computation. flowclear releases
-the whole graph. Clear/rebuild Flow if changing the intrinsics setting:
-the cache key does not include that setting in 1.4.
+the whole graph. The cache key includes intrinsic mode, so changing the setting automatically invalidates incompatible results.
 
 Fold is an ordered left reduction over a batch, using exactly one root
 rewrite of SYMBOL(accumulator,item) per item. No-match is an error.
-An empty batch returns the raw seed. Fold does not normalize returned
-accumulators between items and must not be assumed to support a chain
-of pending typed arithmetic expressions as if they were eager numbers.
+An empty batch returns the raw seed. By default Fold keeps raw accumulators; optional resolved normalizes the seed and each returned accumulator, enabling numeric reductions. Each item still requires a matching root rewrite.
 
 ```exa
 rule Paint($x) => Painted($x)
@@ -682,20 +668,15 @@ or empty frontier. Each matching branch is terminal; later pumps continue
 remaining branches. searchget reads the most recent successful match and
 errors if none yet. A subsequent exhausted pump does not clear last result.
 searchcancel releases the session; searchrebase resets its root/frontier,
-visits and last result, retaining compatible memo entries. Adding rules
-invalidates a session until rebased.
+visits and last result, retaining compatible memo entries. Adding rules or toggling intrinsics invalidates a session until rebased; rebase discards mode-dependent memo entries.
 
 DFS is left-first depth-first; BFS visits by depth; priority uses one
-root rule `Rank(state) => integerAtom` (plain signed integer, not I64),
+root rule `Rank(state) => integerAtom` (plain signed integer or I64),
 lowest first with insertion-order ties. expand uses the Depth protocol.
 unique uses structural equality to skip seen values. prune skips a
 nonmatching candidate's descendants if its raw structure matches the
 specified pattern. constraint accepts a goal-pattern match only if
-`Check(candidate)` rewrites once to the plain atom `True`. Otherwise
-the candidate may continue expanding. Check is a literal global protocol
-name in the search implementation, but not in the module exemption list;
-declare it outside module scope. Search does not normalize Rank/Check or
-use B1.true for constraint success.
+`Check(candidate)` rewrites to the plain atom True. With intrinsics enabled, Rank and Check results are normalized; Check also accepts B1.true or Bool(true). Otherwise the candidate may continue expanding. Check, True and False are now global protocol names in modules.
 
 ```exa
 search finder = Tree(Deep(Hit(A)),Hit(B)) until Hit($x) bfs
@@ -723,6 +704,7 @@ datacopy SRC DST
 datadrop DATA
 datashow DATA
 datatoslot DATA into SLOT
+slottodata SLOT into DATA
 record NAME KEY=DATA [, KEY=DATA ...]
 recordget RECORD KEY DST
 recordset RECORD KEY DATA DST
@@ -742,23 +724,35 @@ DataBank values. Note that this list differs from Compute.
 
 | Type | Supported OP |
 | --- | --- |
-| int | add, sub, mul, div |
-| float | add, sub, mul, div |
-| bool | and, or, xor |
-| string | concat |
+| int | add, sub, mul, div, eq, ne, lt, le, gt, ge |
+| float | add, sub, mul, div, eq, ne, lt, le, gt, ge |
+| bool | and, or, xor, eq, ne |
+| string | concat, eq, ne |
 | buffer, record, fields | none via dataop |
 
-No dataop eq/ne/lt/etc., no string add; no mixed types. datacopy shares
-the immutable payload. datadrop releases only the specified name.
-datashow displays a scalar or a description of a compound payload.
-datatoslot accepts int/float/bool/string only and converts the **display
-text to a single ordinary structural atom**, not Int, Float, I64, F64
-or B1; it is not a lossless typed bridge. Float display uses
-std::to_string (typically six decimal places). A text value can yield
-a symbol containing spaces that cannot be entered with the source
-term grammar. Packed-prefix-looking data text is interpreted by the
-arena's symbol parser, so may canonicalize or fail. There is no inverse
-slottodata command.
+Comparisons return DataBank bool; string add is not supported. No mixed types.
+datacopy shares the immutable payload; datadrop releases only its name.
+datashow displays scalar or compound descriptions.
+
+**Breaking correction in 1.4.1:** datatoslot converts DataBank int, float,
+bool, text and buffer to I64, F64, B1, Text.HEX and Bytes.HEX respectively.
+slottodata reverses this conversion for the corresponding zero-arity atoms.
+Text and Bytes use lowercase hexadecimal bytes (two digits per byte;
+empty text is Text.). They are parseable structural atoms, not quoted
+term syntax. Malformed hex and unsupported types error. Float conversion
+preserves the finite numeric value (packed zero is canonical, so the sign
+of negative zero is not retained). Float display now uses sufficient precision to round-trip finite doubles.
+Fields/records do not convert through this scalar bridge.
+
+```exa
+data preciseNumber = float 1e-10
+datatoslot preciseNumber into typedNumber
+expect typedNumber == F64.1e-10
+slottodata typedNumber into restoredNumber
+dataop equalNumber eq preciseNumber restoredNumber
+datatoslot equalNumber into sameNumber
+expect sameNumber == B1.true
+```
 
 datalimit sets the DataBank's reachable payload budget in bytes, default
 64 MiB, maximum 1 GiB, not below current usage. It is not a global memory
@@ -792,6 +786,12 @@ floatfield NAME ROWS COLS FLOAT
 floatmap SRC DST ARITH FLOAT
 floatzip LEFT RIGHT DST ARITH
 floatsum SRC DST
+floatget SRC ROW COL DST
+floatset NAME ROW COL FLOAT
+floatregion SRC DST ROW COL ROWS COLS
+floatstencil SRC DST
+floatmatmul LEFT RIGHT DST
+floatconvolve SRC KERNEL DST
 ```
 
 Rows, columns, coordinates and dimensions are literal N arguments, not
@@ -816,8 +816,7 @@ bounds errors fail before output publication. Matrix multiplication has
 a 100,000,000 multiply-add work bound; convolution requires odd kernel
 dimensions ≤15 and at most 100,000,000 cell×kernel products. Float
 operations are finite-double arithmetic; nonfinite results fail before
-publication. float Fields currently have no direct floatget/floatset,
-floatregion, floatmatmul or floatconvolve commands. DataBank Field
+publication. Float Fields now provide corresponding get, set, region, stencil, matrix multiplication and convolution with the same dimensions and work bounds. Floatget returns DataBank float. DataBank Field
 commands do not use structural user rules or Compute. map/zip
 automatically use available CPU lanes and applicable SIMD paths; their
 data is not implicitly sent to a real GPU.
@@ -836,7 +835,7 @@ floatfield f 2 2 0.5
 floatmap f g add 1.5
 floatsum g total
 datashow total
-# 8.000000
+# 8
 ```
 
 ## 10. Modules and rule images
@@ -851,7 +850,7 @@ private NAME_LIST
 ```
 
 module affects subsequent structural symbols in the current source file
-until another module declaration. Unqualified symbols are prefixed with
+until another module declaration; module global resets qualification. Unqualified symbols are prefixed with
 NAME. A symbol containing a dot is already qualified; bare numeric atoms,
 negative numeric tokens and the special protocol names in §14 are not
 qualified. In Compute's first argument and Bool's child, built-in
@@ -862,8 +861,7 @@ import loads a trusted source file once by canonical path, relative to the
 importing file's directory. It shares the controller runtime and executes
 instructions in place. It has its own module state and autobatch flag.
 Import is not governed by --allow-files; it is trusted program source.
-Cycles error, active import depth ≤32, loaded files ≤256. No import
-alias, namespace object, or reset-to-global command exists in 1.4.
+Cycles error, active import depth ≤32, loaded files ≤256. No import alias or namespace object exists; use module global to leave a module.
 
 export and private require a preceding module declaration, and accept
 unqualified local names. External access defaults public until an export
@@ -893,24 +891,22 @@ run Math.Double(I64.21)
 
 ```syntax
 saveimage FILE
-loadimage FILE
-sandboxrun FILE GROUND into SLOT
+loadimage FILE [mode]
+sandboxrun FILE VALUE into SLOT
 ```
 
 All require file capability. saveimage serializes the currently registered
 ordered rule set with symbolic bytecode verification data; it does not
-save slots, task state, banks, module visibility, intrinsic flags or
-machine code. loadimage validates the full image in a temporary engine
+save slots, task state, banks, module visibility or machine code. Version EXA-IR-2 records intrinsic mode; EXA-IR-1 remains readable with mode off. loadimage validates the full image in a temporary engine
 then appends its rules in order to the active engine; existing rules
-remain earlier. Limits: file ≤1,000,000 bytes, load ≤10,000 rules. Loading
+remain earlier. By default loadimage preserves the caller mode; optional mode restores the image mode. Limits: file ≤1,000,000 bytes, load ≤10,000 rules. Loading
 may wake previously unmatched tasks. Loading is not a module import.
 
 sandboxrun loads rules into a separate compiled engine, then normalizes
-a ground input term there (no @ references or captures). Limits:
-10,000 isolated nodes, 1,000 rewrite probes, transfer depth ≤128.
+a ground input term there (including @slot references, but no captures). Limits:
+10,000 isolated nodes, 1,000 successful rewrites, transfer depth ≤128.
 Only the resulting term is imported into SLOT, not rules or state.
-The isolated engine starts with intrinsics off, even if the caller has
-enabled them; rule images do not encode the setting. This is isolation
+The isolated engine uses the saved intrinsic mode independent of the caller. This is isolation
 for pure rules, not a general sandbox for native shared libraries.
 
 ## 11. Host, files, adapters and export
@@ -1004,9 +1000,7 @@ and rule functions (≤1000 rules), runnable with wasm_host.js:
 the current intrinsic mode and support Gate/Compute in their term runners.
 They do not export the controller's slots, source commands, task
 scheduler, channels, Flow, Field operations or host effects. Generated
-runners have fixed normalization bounds. Edge literal canonicalization
-and numeric text formatting can differ from the controller; use canonical
-typed inputs. Native generated code requires a supported platform.
+runners have fixed normalization bounds. Packed scalar inputs are canonicalized by both exported runners, including decimal exponents and subnormals. Rare JS/C++ floating formatting differences may remain; cross-runner arithmetic tests cover representative values. Native generated code requires a supported platform.
 
 emitgpu writes an f32 WGSL elementwise arithmetic shader; it is not a
 conversion of a CPU f64 Field into GPU memory. emitgpurules writes a
@@ -1058,7 +1052,7 @@ optimizations do not modify the documented logical reduction order.
 journal records up to N nested steps (0–1000) plus initial value and
 rule revision, prints the trace and normal-form/budget-boundary status;
 replay re-executes and compares that record, prints confirmed/mismatch,
-errors if rules changed. Journal is not host replay.
+errors if rules or intrinsic mode changed. Journal is not host replay.
 auditstart captures slot baseline and records publications;
 auditverify checks continuity and the current state, prints confirmed
 or mismatch plus event count; auditstop clears the audit. Maximum
@@ -1088,7 +1082,8 @@ interleavings. Tapes have bounded size; not a complete VM snapshot.
 | exchange, task turn | structural slot values | one root rewrite, validated commit shape |
 | route, until, assert | structural VALUE and pattern | normalize subject then structural match |
 | expect, depth, search | raw structural data/pattern | structural match; no general normalization |
-| depth/search expand, Rank, Check | structural protocol roots | one root rewrite |
+| depth/search expand | structural protocol roots | one root rewrite |
+| Rank, Check | structural protocol roots | one root rewrite, then normalize result in intrinsic mode |
 | field*, float*, dataop | DataBank objects | declared typed operation, not rewrite rules |
 | Banker or Porter route | term, batch, or DataBank ref | store/transfer, no rewrite |
 
@@ -1101,7 +1096,7 @@ Blocks permit controller commands and rule declarations, not embedded
 commands inside patterns/values. A rules block permits only rewrites.
 @ references work wherever VALUE is specified, not GROUND or PATTERN.
 The controller has no general embedded function calls, exceptions,
-catch, break, continue, or user-defined source commands in 1.4.
+catch, break, continue, or user-defined source commands in 1.4.1.
 
 ### Errors, budgets and publication
 
@@ -1112,8 +1107,7 @@ executed/validated. There is no script-level catch. An unmatched rule is
 not itself an error except in contexts that require a match (e.g. fold,
 Rank). Tasks can fault independently and are inspectable with task/tasks.
 
-A normalization call must observe a final no-match within the budget.
-If it exhausts its budget, `rewrite budget exhausted` is thrown;
+A normalization call may perform up to the requested number of rewrites, then probes whether another rewrite is necessary. If another rewrite would exceed its budget, `rewrite budget exhausted` is thrown;
 run prints **no final term**, and resolve/reduce/branchrun do not publish
 a partial normal form. E.g. this fails:
 
@@ -1160,7 +1154,7 @@ The same spelling can be a slot, task, batch, rule tag, DataBank name,
 or event topic (in their respective namespaces).
 Do not infer a keyword collision from capitalized Sub, R, or Add.
 
-The complete command-head vocabulary (164 commands and five block
+The complete command-head vocabulary (171 commands and five block
 heads; otherwise is a suffix, not a standalone command):
 
 ```text
@@ -1172,8 +1166,9 @@ clock collect collectminor data datacopy datadrop datalimit dataop datashow
 datatoslot depth depthslot disasm discard emitcpp emitgpu emitgpurules
 emitwasm exchange expect export field fieldconvolve fieldget fieldmap
 fieldmatmul fieldregion fieldset fieldstencil fieldsum fieldzip fileload
-filesave floatfield floatmap floatsum floatzip flowclear flowinput flownode
-flowrun flowshow fold forget frontier frontierdot gpuarena gpuroot groupcancel
+filesave floatconvolve floatfield floatget floatmap floatmatmul floatregion
+floatset floatstencil floatsum floatzip flowclear flowinput flownode flowrun
+flowshow fold forget frontier frontierdot gpuarena gpuroot groupcancel
 groupdone hash hostcall hostpoll hostwait import intern intrinsics join
 journal loadimage memorylimit merge modcancel modcopy moddrop modemit
 modifiers modload modmemo modpump modroute modstats modstore modtrim module
@@ -1181,10 +1176,10 @@ modwork pin pipeline pipelinecancel pipelinejobs pipelinepump pipelinequeue
 policy policyreset ppm priority private profile program pulse pump record
 recordget recordset recordtraces recv reduce region regionlimit release repeat
 replay resolve route rule rules run sandboxrun saveimage search searchcancel
-searchget searchpump searchrebase send set show slot spawn speculation step
-tapeload taperecord tapesave tapestop tapeverify task taskgroup tasks thread
-threadtransaction tracecode tracecompile transaction unpin until wake wav
-workers
+searchget searchpump searchrebase send set show slot slottodata spawn
+speculation step tapeload taperecord tapesave tapestop tapeverify task
+taskgroup tasks thread threadtransaction tracecode tracecompile transaction
+unpin until wake wav workers
 ```
 Argument-context keywords include when, is, within, into, on, from,
 using, to, then, until, expand, levels, dfs, bfs, priority, unique,
@@ -1201,13 +1196,11 @@ in controller protocols:
 ```text
 Resume Commit ResumeTxn CommitTxn TxnCons TxnNil
 Yield Wait After Done Fork Join Joined JoinFailed
-World Expand Branch Rank Pulse Count Compute Int Float Bool Gate
+World Expand Branch Rank Pulse Count Compute Int Float Bool Gate Check True False
 ```
 
 Compute and Gate are opt-in intrinsics; user rules still win.
-I64., F64., B1. are reserved scalar prefixes everywhere, not general
-module names. Check/True are search-constraint protocol spellings but
-are not automatically exempt from module qualification. When used as
+I64., F64., B1. are reserved scalar prefixes everywhere, not general module names. Text. and Bytes. are the bridge encoding prefixes. Check/True/False are now also exempt from module qualification. When used as
 protocol tags, retain their specified arity and shape; when used simply
 as ordinary terms they otherwise have ordinary structural behavior.
 
@@ -1215,3 +1208,11 @@ For portable programs, use distinct descriptive names for commands,
 module symbols, and protocol tags even though contextual reuse is legal.
 See the tested reference examples and [TUTORIAL.md](TUTORIAL.md) for
 a progressive introduction.
+
+## Release verification
+
+1.4.1: 329 native, 329 simulated Win64 ABI, 321 native-disabled checks;
+50 integration, 73 language, 23 reference and eight dedicated semantic
+checks passed. Run reference_check.py and integration141.py with the
+path to the executable to reproduce the new checks. See
+[SEMANTICS141.md](SEMANTICS141.md) for migration notes and test boundaries.

@@ -29,7 +29,7 @@ class RuleImage {
     }
 public:
     static DataBank::Buffer save(const Engine& e){
-        std::ostringstream out;out<<"EXA-IR-1 "<<e.rules.size()<<'\n';
+        std::ostringstream out;out<<"EXA-IR-2 "<<e.rules.size()<<' '<<e.intrinsics<<'\n';
         for(size_t i=0;i<e.rules.size();++i){
             write_expr(out,e.a,e.rules[i].before);write_expr(out,e.a,e.rules[i].after);
             out<<std::quoted(bytecode(e,e.code[i]))<<'\n';
@@ -37,11 +37,12 @@ public:
         auto s=out.str();if(s.size()>1000000)throw std::runtime_error("rule image budget");
         return DataBank::Buffer(s.begin(),s.end());
     }
-    static size_t load(Engine& e,const DataBank::Buffer& buffer){
+    static size_t load(Engine& e,const DataBank::Buffer& buffer,bool restore_mode=false){
         if(buffer.size()>1000000)throw std::runtime_error("rule image budget");
         std::istringstream in(std::string(buffer.begin(),buffer.end()));
         std::string magic;size_t count;
-        if(!(in>>magic>>count)||magic!="EXA-IR-1"||count>10000)throw std::runtime_error("invalid rule image");
+        if(!(in>>magic>>count)||(magic!="EXA-IR-1"&&magic!="EXA-IR-2")||count>10000)throw std::runtime_error("invalid rule image");
+        bool typed=false;if(magic=="EXA-IR-2"){int mode;if(!(in>>mode)||(mode!=0&&mode!=1))throw std::runtime_error("invalid image intrinsic mode");typed=mode!=0;}
         Arena temp;Engine verify(temp,Backend::Compiled);
         for(size_t i=0;i<count;++i){
             auto lhs=read_expr(in,temp),rhs=read_expr(in,temp);std::string ir;
@@ -51,6 +52,7 @@ public:
         }
         in>>std::ws;if(!in.eof())throw std::runtime_error("trailing rule image data");
         for(auto& rule:verify.rules)e.add(translate(rule.before,temp,e.a),translate(rule.after,temp,e.a));
+        if(restore_mode)e.intrinsics=typed;
         return count;
     }
 };

@@ -46,6 +46,11 @@ with tempfile.TemporaryDirectory() as tmp:
         "intrinsics on; run Compute(eq,I64.1,Int(1))",
         "assert A is Pair($a,$b,$c,$d)",
         "until A is B within 0 { }",
+        "batch b = []; batchrepeat b = -0 A",
+        "data v = float 1e-9999",
+        "slot x = Text.0; slottodata x into y",
+        "floatfield a 1 1 1; floatset a 1 0 3",
+        "intrinsics on; search s = A until A; intrinsics off; searchpump s 1",
     ):
         source.write_text(text)
         result=run("--run",source,False)

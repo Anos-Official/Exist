@@ -1,6 +1,6 @@
 # EXA v0.8 — adaptive controller
 
-> For current syntax and semantics, use the [complete EXA 1.4 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
+> For current syntax and semantics, use the [complete EXA 1.4.1 language reference](LANGUAGE.md). This feature note provides background; the complete reference takes precedence if details differ.
 
 `--run file.exa` and `--adaptive file.exa` select the adaptive controller.
 `--native`, `--bytecode`, and `--interpret` preserve explicit policy overrides.

@@ -74,18 +74,18 @@ public:
 };
 class Journal {
     Engine& e;
-    struct Entry{Id root;std::vector<Id> steps;size_t revision;bool terminal;};
+    struct Entry{Id root;std::vector<Id> steps;size_t revision;bool terminal;bool typed;};
     std::map<std::string,Entry> entries;
 public:
     explicit Journal(Engine& engine):e(engine){}
     void record(const std::string& name,Id root,size_t limit){
         if(limit>1000)throw std::runtime_error("trace budget");
-        Entry entry{root,{},e.code.size(),false};Id current=root;
+        Entry entry{root,{},e.code.size(),false,e.intrinsics};Id current=root;
         for(size_t i=0;i<limit;++i){auto next=e.step(current);if(!next){entry.terminal=true;break;}current=*next;entry.steps.push_back(current);}
         entries.insert_or_assign(name,std::move(entry));
     }
     bool replay(const std::string& name){
-        auto& entry=entries.at(name);if(entry.revision!=e.code.size())throw std::runtime_error("journal rule revision changed");
+        auto& entry=entries.at(name);if(entry.revision!=e.code.size()||entry.typed!=e.intrinsics)throw std::runtime_error("journal rule or intrinsic mode changed");
         Id root=entry.root;
         for(auto expected:entry.steps){auto next=e.step(root);if(!next||!e.a.equal(*next,expected))return false;root=*next;}
         return !entry.terminal||!e.step(root);

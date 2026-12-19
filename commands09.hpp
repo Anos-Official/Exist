@@ -8,6 +8,15 @@ struct Extensions09 {
         auto out=b.roots();auto append=[&](std::vector<Id> r){out.insert(out.end(),r.begin(),r.end());};
         append(state.roots());append(flow.roots());append(searches.roots());append(systems.roots());append(journal.roots());append(events.roots());append(modifiers.roots());return out;
     }
+    static std::string encode_bytes(std::string prefix,const char* bytes,size_t n){
+        static constexpr char hex[]="0123456789abcdef";prefix.reserve(prefix.size()+n*2);
+        for(size_t i=0;i<n;++i){auto c=static_cast<unsigned char>(bytes[i]);prefix+=hex[c>>4];prefix+=hex[c&15];}return prefix;
+    }
+    static std::string decode_bytes(const std::string& text){
+        if(text.size()%2||text.size()>2000000)throw std::runtime_error("invalid encoded bytes");
+        auto nibble=[](char c)->unsigned{if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;throw std::runtime_error("invalid encoded bytes");};
+        std::string out;out.reserve(text.size()/2);for(size_t i=0;i<text.size();i+=2)out+=char(nibble(text[i])*16+nibble(text[i+1]));return out;
+    }
     bool command(const std::string& cmd,Parser& p){
         auto ground=[&](){return p.value();};
         auto require=[&](const std::string& word){if(p.name()!=word)throw std::runtime_error("expected "+word);};
@@ -58,7 +67,7 @@ struct Extensions09 {
         else if(cmd=="flowrun"){auto name=p.name();std::string dest;if(p.more()){require("into");dest=p.name();}p.end();auto value=flow.run(name,f.pool().lanes);if(!dest.empty())s.set(dest,value);print(a.show(value));print(flow.summary());}
         else if(cmd=="flowshow"){auto name=p.name();p.end();print(a.show(flow.get(name)));}
         else if(cmd=="flowclear"){p.end();flow.clear();}
-        else if(cmd=="fold"){auto name=p.name();require("using");auto tag=p.symbol();require("from");auto seed=ground();require("into");auto dest=p.name();p.end();s.set(dest,fold(e,b.get(name),tag,seed));}
+        else if(cmd=="fold"){auto name=p.name();require("using");auto tag=p.symbol();require("from");auto seed=ground();require("into");auto dest=p.name();bool resolved=p.eat("resolved");p.end();s.set(dest,fold(e,b.get(name),tag,seed,resolved));}
         else if(cmd=="search"){
             auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto root=ground();require("until");auto goal=p.expr();
             auto order=Searches::Order::DFS;bool expand=false,unique=false,constraint=false;size_t levels=512;std::optional<Expr> prune;
@@ -82,15 +91,20 @@ struct Extensions09 {
         else if(cmd=="send"){auto name=p.name();auto value=ground();p.end();print(systems.send(name,value)?"sent":"full");}
         else if(cmd=="recv"){auto name=p.name();require("into");auto dest=p.name();p.end();print(systems.recv(name,dest)?"received":"empty");}
         else if(cmd=="pulse"){auto slot=p.name();auto value=ground();p.end();systems.pulse(slot,value);}
-        else if(cmd=="floatfield"){auto name=p.name();auto r=p.number(),c=p.number();auto value=p.name();p.end();size_t used=0;double x=std::stod(value,&used);if(used!=value.size())throw std::runtime_error("invalid float");data.float_fill(name,r,c,x);}
-        else if(cmd=="floatmap"){auto src=p.name(),dest=p.name(),op=p.name(),value=p.name();p.end();size_t used=0;double x=std::stod(value,&used);if(used!=value.size())throw std::runtime_error("invalid float");modifiers.float_map(src,dest,op,x);}
+        else if(cmd=="floatfield"){auto name=p.name();auto r=p.number(),c=p.number();auto value=p.name();p.end();double x=parse_float(value);data.float_fill(name,r,c,x);}
+        else if(cmd=="floatmap"){auto src=p.name(),dest=p.name(),op=p.name(),value=p.name();p.end();double x=parse_float(value);modifiers.float_map(src,dest,op,x);}
         else if(cmd=="floatzip"){auto x=p.name(),y=p.name(),dest=p.name(),op=p.name();p.end();modifiers.float_map(x,dest,op,0,y);}
+        else if(cmd=="floatget"){auto src=p.name();auto r=p.number(),c=p.number();auto dest=p.name();p.end();auto& field=data.as<FloatField>(src);if(r>=field.rows||c>=field.cols)throw std::runtime_error("field bounds");data.set(dest,field.cells[r*field.cols+c]);}
+        else if(cmd=="floatset"){auto name=p.name();auto r=p.number(),c=p.number();auto value=p.name();p.end();double x=parse_float(value);data.float_put(name,r,c,x);}
+        else if(cmd=="floatregion"){auto src=p.name(),dest=p.name();auto r=p.number(),c=p.number(),rows=p.number(),cols=p.number();p.end();data.float_region(src,dest,r,c,rows,cols);}
+        else if(cmd=="floatstencil"||cmd=="floatmatmul"||cmd=="floatconvolve"){
+            auto src=p.name(),other=p.name();std::string dest=other;if(cmd!="floatstencil")dest=p.name();p.end();data.float_transform(src,other,dest,cmd,f.pool().lanes);}
         else if(cmd=="floatsum"){auto src=p.name(),dest=p.name();p.end();data.set(dest,data.float_sum(src));}
         else if(cmd=="recordset"){auto src=p.name(),key=p.name(),value=p.name(),dest=p.name();p.end();data.record_set(src,key,value,dest);}
         else if(cmd=="data"){
             auto name=p.name();if(!p.eat("="))throw std::runtime_error("expected =");auto type=p.name();
             if(type=="int"){auto v=p.integer();p.end();data.set(name,v);}
-            else if(type=="float"){auto t=p.name();size_t used=0;auto v=std::stod(t,&used);if(used!=t.size()||!std::isfinite(v))throw std::runtime_error("invalid float");p.end();data.set(name,v);}
+            else if(type=="float"){auto t=p.name();auto v=parse_float(t);p.end();data.set(name,v);}
             else if(type=="bool"){auto t=p.name();if(t!="true"&&t!="false")throw std::runtime_error("invalid bool");p.end();data.set(name,t=="true");}
             else if(type=="string"){auto t=p.quoted();p.end();data.set(name,std::move(t));}
             else if(type=="buffer"){auto t=p.quoted();p.end();data.set(name,DataBank::Buffer(t.begin(),t.end()));}
@@ -100,7 +114,23 @@ struct Extensions09 {
         else if(cmd=="datacopy"){auto src=p.name(),dest=p.name();p.end();modifiers.copy_data(src,dest);}
         else if(cmd=="datadrop"){auto name=p.name();p.end();data.drop(name);}
         else if(cmd=="datashow"){auto name=p.name();p.end();print(data.describe(name));}
-        else if(cmd=="datatoslot"){auto name=p.name();require("into");auto dest=p.name();p.end();auto value=data.get(name);if(value->data.index()>3)throw std::runtime_error("only scalar bridge supported");s.set(dest,a.atom(data.describe(name)));}
+        else if(cmd=="datatoslot"){auto name=p.name();require("into");auto dest=p.name();p.end();auto value=data.get(name);
+            if(auto n=std::get_if<int64_t>(&value->data))s.set(dest,a.atom("I64."+std::to_string(*n)));
+            else if(auto n=std::get_if<double>(&value->data)){std::ostringstream out;out<<"F64."<<std::setprecision(std::numeric_limits<double>::max_digits10)<<*n;s.set(dest,a.atom(out.str()));}
+            else if(auto n=std::get_if<bool>(&value->data))s.set(dest,a.atom(*n?"B1.true":"B1.false"));
+            else if(auto n=std::get_if<std::string>(&value->data))s.set(dest,a.atom(encode_bytes("Text.",n->data(),n->size())));
+            else if(auto n=std::get_if<DataBank::Buffer>(&value->data))s.set(dest,a.atom(encode_bytes("Bytes.",reinterpret_cast<const char*>(n->data()),n->size())));
+            else throw std::runtime_error("scalar or buffer bridge required");}
+        else if(cmd=="slottodata"){
+            auto name=p.name();require("into");auto dest=p.name();p.end();auto id=s.get(name);const auto& node=a.nodes[id];const auto& label=a.labels[node.tag];
+            if(node.arity)throw std::runtime_error("bridge requires packed scalar, Text or Bytes atom");
+            if(label.rfind("I64.",0)==0)data.set(dest,Searches::integer(label.substr(4)));
+            else if(label.rfind("F64.",0)==0){uint64_t bits=uint64_t(node.args[0])|(uint64_t(node.args[1])<<32);double value;std::memcpy(&value,&bits,8);data.set(dest,value);}
+            else if(label=="B1.true"||label=="B1.false")data.set(dest,label=="B1.true");
+            else if(label.rfind("Text.",0)==0)data.set(dest,decode_bytes(label.substr(5)));
+            else if(label.rfind("Bytes.",0)==0){auto bytes=decode_bytes(label.substr(6));data.set(dest,DataBank::Buffer(bytes.begin(),bytes.end()));}
+            else throw std::runtime_error("bridge requires packed scalar, Text or Bytes atom");
+        }
         else if(cmd=="record"){auto name=p.name();std::vector<std::pair<std::string,std::string>> fields;do{auto key=p.name();if(!p.eat("="))throw std::runtime_error("expected =");fields.emplace_back(key,p.name());}while(p.eat(","));p.end();data.record(name,fields);}
         else if(cmd=="recordget"){auto name=p.name(),key=p.name(),dest=p.name();p.end();data.record_get(name,key,dest);}
         else if(cmd=="field"){auto name=p.name();auto rows=p.number(),cols=p.number();auto value=p.integer();p.end();data.fill(name,rows,cols,value);}
@@ -127,15 +157,15 @@ struct Extensions09 {
         else if(cmd=="emitgpu"){auto op=p.name(),filename=p.quoted();p.end();systems.write(filename,Targets::shader(op));}
         else if(cmd=="saveimage"){auto filename=p.quoted();p.end();systems.write(filename,RuleImage::save(e));}
         else if(cmd=="sandboxrun"){
-            auto file=p.quoted();auto source=p.expr();require("into");auto dest=p.name();p.end();
+            auto file=p.quoted();auto source=p.value();require("into");auto dest=p.name();p.end();
             Arena isolated;isolated.node_limit=10000;Engine sandbox(isolated,Backend::Compiled);
-            RuleImage::load(sandbox,systems.read(file));
-            auto translate=[&](auto&& self,const Expr& x)->Id{if(x.var>=0)throw std::runtime_error("sandbox input must be ground");std::vector<Id> children;for(auto& c:x.args)children.push_back(self(self,c));return isolated.make(isolated.symbol(a.labels[x.tag]),children);};
-            auto result=sandbox.normalize(translate(translate,source),1000);
+            RuleImage::load(sandbox,systems.read(file),true);
+            auto translate=[&](auto&& self,Id id,size_t depth)->Id{if(depth>128)throw std::runtime_error("sandbox input depth");Node x=a.nodes[id];std::vector<Id> children;for(size_t j=0;j<x.arity;++j)children.push_back(self(self,x.args[j],depth+1));return isolated.make(isolated.symbol(a.labels[x.tag]),children);};
+            auto result=sandbox.normalize(translate(translate,source,0),1000);
             auto import=[&](auto&& self,Id id,size_t depth)->Id{if(depth>128)throw std::runtime_error("sandbox result depth");Node n=isolated.nodes[id];std::vector<Id> children;for(size_t j=0;j<n.arity;++j)children.push_back(self(self,n.args[j],depth+1));return a.make(a.symbol(isolated.labels[n.tag]),children);};
             s.set(dest,import(import,result,0));
         }
-        else if(cmd=="loadimage"){auto filename=p.quoted();p.end();auto count=RuleImage::load(e,systems.read(filename));if(count)for(auto id:std::vector<size_t>(f.parked.begin(),f.parked.end()))if(f.tasks[id].unmatched)f.wake(id);print("loaded rules="+std::to_string(count));}
+        else if(cmd=="loadimage"){auto filename=p.quoted();bool restore=p.eat("mode");p.end();auto count=RuleImage::load(e,systems.read(filename),restore);if(count)for(auto id:std::vector<size_t>(f.parked.begin(),f.parked.end()))if(f.tasks[id].unmatched)f.wake(id);print("loaded rules="+std::to_string(count));}
         else if(cmd=="fileload"){auto filename=p.quoted(),dest=p.name();p.end();data.set(dest,systems.read(filename));}
         else if(cmd=="filesave"){auto src=p.name(),filename=p.quoted();p.end();systems.write(filename,data.as<DataBank::Buffer>(src));}
         else if(cmd=="clock"){auto dest=p.name();p.end();data.set(dest,tape.clock());}

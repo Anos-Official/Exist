@@ -11,7 +11,7 @@ void feature09_tests(){
         check(a.show(out)=="Finish(Box(X))"&&e.trace_hits==1&&e.trace_steps==2,"trace preserves compound rewrite semantics");
         if(NativeProgram::supported())check(e.trace_native_calls==1,"compound trace executes generated machine code");
         auto miss=a.term("Start",{a.atom("B"),x});check(e.normalize(miss)==miss,"trace guard failure falls back");
-        bool budget=false;try{e.normalize(root,2);}catch(...){budget=true;}
+        bool budget=false;try{e.normalize(root,1);}catch(...){budget=true;}
         check(budget,"trace retains logical rewrite budget");
         e.add(p(a,"Finish",{v(0)}),p(a,"Final",{v(0)}));check(a.show(e.normalize(root))=="Final(Box(X))","trace invalidates after rule registration");
         e.add(v(0),v(0));check(!e.trace_plan(root,true),"wildcard disables unsafe trace compilation");

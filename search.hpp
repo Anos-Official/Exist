@@ -10,22 +10,22 @@ public:
     struct Session{
         Expr goal;std::optional<Expr> prune;Order order;bool expand,unique;size_t levels,revision;
         std::deque<Item> queue;std::unordered_map<uint64_t,std::vector<Id>> visited;
-        size_t visits=0;uint64_t serial=0;bool truncated=false;Id last=NONE;size_t parallel_waves=0;std::map<Id,Memo> memo{};size_t reused=0;bool constraint=false;
+        size_t visits=0;uint64_t serial=0;bool truncated=false;Id last=NONE;size_t parallel_waves=0;std::map<Id,Memo> memo{};size_t reused=0;bool constraint=false;bool typed=false;
     };
     std::map<std::string,Session> sessions;
     explicit Searches(Engine& engine,StateBank& bank):e(engine),state(bank){}
     static int64_t integer(const std::string& value){
         size_t used=0;auto n=std::stoll(value,&used);if(used!=value.size())throw std::runtime_error("expected integer");return n;
     }
-    int64_t rank(Id id){auto next=e.rewrite(e.a.term("Rank",{id}));if(!next||e.a.nodes[*next].arity)throw std::runtime_error("Rank must return integer atom");return integer(e.a.labels[e.a.nodes[*next].tag]);}
+    int64_t rank(Id id){auto next=e.rewrite(e.a.term("Rank",{id}));if(!next)throw std::runtime_error("Rank must return integer atom");auto value=e.intrinsics?e.normalize(*next):*next;if(e.a.nodes[value].arity)throw std::runtime_error("Rank must return integer atom");auto label=e.a.labels[e.a.nodes[value].tag];return integer(label.rfind("I64.",0)==0?label.substr(4):label);}
     void start(const std::string& name,Id root,Expr goal,Order order,bool expand,bool unique,size_t levels,std::optional<Expr> prune={},bool constraint=false){
         if(levels>512||sessions.size()>=128||sessions.count(name)||!e.a.valid(root))throw std::runtime_error("invalid search");
         Depth::variables(goal);if(prune)Depth::variables(*prune);
         Session s{std::move(goal),std::move(prune),order,expand,unique,levels,e.code.size(),{},{},0,0,false,NONE};
-        s.constraint=constraint;s.queue.push_back({root,{},order==Order::Priority?rank(root):0,0});sessions.emplace(name,std::move(s));
+        s.constraint=constraint;s.typed=e.intrinsics;s.queue.push_back({root,{},order==Order::Priority?rank(root):0,0});sessions.emplace(name,std::move(s));
     }
     std::string pump(const std::string& name,size_t budget,LanePool* lanes=nullptr){
-        auto& s=sessions.at(name);if(s.revision!=e.code.size())throw std::runtime_error("search invalidated by rule change");
+        auto& s=sessions.at(name);if(s.revision!=e.code.size()||s.typed!=e.intrinsics)throw std::runtime_error("search invalidated by rule or intrinsic mode change");
         if(budget>1000000)throw std::runtime_error("search budget");
         struct Preview {
             DepthOverlay overlay;
@@ -78,7 +78,9 @@ public:
             bool matched=hit?known->second.match:preview?preview->match:e.match(s.goal,item.id,bindings);
             if(matched&&s.constraint&&!hit){
                 auto check=e.rewrite(e.a.term("Check",{item.id}));
-                matched=check&&e.a.nodes[*check].arity==0&&e.a.labels[e.a.nodes[*check].tag]=="True";
+                matched=false;
+                if(check){auto result=e.intrinsics?e.normalize(*check):*check;const auto& n=e.a.nodes[result];
+                    matched=(!n.arity&&e.a.labels[n.tag]=="True")||(e.intrinsics&&gate_truth(e.a,result).value_or(false));}
             }
             if(matched){
                 if(s.memo.size()<10000)s.memo[item.id]={true,false,NONE};
@@ -118,7 +120,7 @@ public:
     }
     void rebase(const std::string& name,Id root){
         auto& s=sessions.at(name);if(!e.a.valid(root))throw std::runtime_error("invalid search root");
-        if(s.revision!=e.code.size()){s.memo.clear();s.revision=e.code.size();}
+        if(s.revision!=e.code.size()||s.typed!=e.intrinsics){s.memo.clear();s.revision=e.code.size();s.typed=e.intrinsics;}
         s.queue.clear();s.visited.clear();s.visits=0;s.serial=0;s.truncated=false;s.last=NONE;
         s.queue.push_back({root,{},s.order==Order::Priority?rank(root):0,0});
     }
