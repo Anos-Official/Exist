@@ -1,4 +1,6 @@
-# EXA 1.0 — Exchange Architecture (Exist)
+# EXA 1.1 — Exchange Architecture (Exist)
+
+EXA 1.1 introduces controller-owned Modifiers: Worker (bulk computation), Banker (immutable storage and transformation memo), Porter (shared-reference transfer), and Director (bounded event routing). See [MODIFIERS.md](MODIFIERS.md) and run `modifiers.exa`.
 
 EXA 1.0 is a performance-only release: DAG-aware structural equality, deep ordered rule discrimination, exact proven-result caching, lower-overhead allocation and collection, optimized batch publication and SIMD/checked integer Fields. See [PERFORMANCE10.md](PERFORMANCE10.md).
 

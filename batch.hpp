@@ -226,33 +226,55 @@ class Batches {
     Engine& e;
     size_t total=0;
 public:
+    // Snapshot payloads expose only a const view. Mutable ownership never
+    // leaves Batches; push detaches when a snapshot is shared.
+    class Snapshot {
+        friend class Batches;
+        std::shared_ptr<std::vector<Id>> storage;
+        const Arena* owner=nullptr;size_t epoch=SIZE_MAX;
+    public:
+        explicit Snapshot(std::vector<Id> items):storage(std::make_shared<std::vector<Id>>(std::move(items))){}
+        const std::vector<Id>& get()const{return *storage;}
+        bool shares(const Snapshot& other)const{return storage==other.storage;}
+    };
     BatchExecutor executor;
-    std::unordered_map<std::string,std::vector<Id>> values;
+private:
+    std::unordered_map<std::string,Snapshot> values;
+public:
     explicit Batches(Engine& engine):e(engine),executor(engine){}
     const std::vector<Id>& get(const std::string& name)const{
-        auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);return it->second;
+        auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);return it->second.get();
     }
-    void set(const std::string& name,std::vector<Id> items){
-        auto it=values.find(name);size_t before=it==values.end()?0:it->second.size();
+    Snapshot snapshot(const std::string& name)const{return values.at(name);}
+    void set(const std::string& name,std::vector<Id> items){set_snapshot(name,Snapshot(std::move(items)));}
+    void set_snapshot(const std::string& name,Snapshot snapshot){
+        const auto& items=snapshot.get();
+        auto it=values.find(name);size_t before=it==values.end()?0:it->second.get().size();
         if(items.size()>BatchExecutor::MAX_ITEMS||total-before+items.size()>2000000)throw std::runtime_error("batch storage budget exceeded");
-        for(auto id:items)if(!e.a.valid(id))throw std::runtime_error("invalid batch item");
-        size_t after=items.size();values.insert_or_assign(name,std::move(items));total=total-before+after;
+        // A snapshot validated in this unchanged arena epoch needs no
+        // second per-handle scan. New/foreign/stale snapshots are validated.
+        if(snapshot.owner!=&e.a||snapshot.epoch!=e.a.collections){
+            for(auto id:items)if(!e.a.valid(id))throw std::runtime_error("invalid batch item");
+            snapshot.owner=&e.a;snapshot.epoch=e.a.collections;
+        }
+        size_t after=items.size();values.insert_or_assign(name,std::move(snapshot));total=total-before+after;
     }
     void push(const std::string& name,Id item){
         if(!e.a.valid(item))throw std::runtime_error("invalid batch item");
         auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);
-        if(it->second.size()==BatchExecutor::MAX_ITEMS||total==2000000)throw std::runtime_error("batch storage budget exceeded");
-        it->second.push_back(item);++total;
+        if(it->second.get().size()==BatchExecutor::MAX_ITEMS||total==2000000)throw std::runtime_error("batch storage budget exceeded");
+        if(!it->second.storage.unique())it->second.storage=std::make_shared<std::vector<Id>>(it->second.get());
+        it->second.storage->push_back(item);++total;
     }
     void drop(const std::string& name){
-        auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);total-=it->second.size();values.erase(it);
+        auto it=values.find(name);if(it==values.end())throw std::runtime_error("unknown batch "+name);total-=it->second.get().size();values.erase(it);
     }
     void apply(const std::string& source,const std::string& dest,LanePool& lanes){
         auto result=executor.apply(get(source),lanes);set(dest,std::move(result));
     }
     std::vector<Id> roots()const{
         std::vector<Id> ids;ids.reserve(total);
-        for(const auto& item:values)ids.insert(ids.end(),item.second.begin(),item.second.end());
+        for(const auto& item:values)ids.insert(ids.end(),item.second.get().begin(),item.second.get().end());
         return ids;
     }
     std::string describe(const std::string& name,size_t limit=32)const{

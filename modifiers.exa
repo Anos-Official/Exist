@@ -1,0 +1,25 @@
+# An explicit controller-created Modifier pipeline.
+workers 4
+rule Job($x) => Done($x)
+batch jobs = [Job(A), Job(B), Job(C)]
+modroute start to director compute
+modroute compute to worker save
+modroute save to banker results then deliver
+modroute deliver to porter output
+modemit start batch jobs
+modpump 2
+collect
+modpump 2
+batchshow output
+modload results into restored
+batchshow restored
+data original = buffer "EXA"
+modcopy data original into copy
+datashow copy
+slot sample = Job(A)
+modmemo sample into result
+modmemo sample into result
+show result
+batchrepeat massive = 8192 Job(A)
+batchapply massive into accelerated
+modstats

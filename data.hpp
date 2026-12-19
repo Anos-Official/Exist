@@ -39,7 +39,27 @@ public:
     void limit(size_t n){if(n<bytes())throw std::runtime_error("data limit below live bytes");byte_limit=n;}
     Ref get(const std::string& n)const{return values.at(n);}
     template<class T> const T& as(const std::string& n)const{return std::get<T>(get(n)->data);}
-    void copy(const std::string& src,const std::string& dst){put_ref(dst,get(src));}
+    void copy(const std::string& src,const std::string& dst){
+        // Source is already in this DataBank's deduplicated byte budget.
+        // Aliasing it can never increase reachable unique payload bytes.
+        auto ref=get(src);values.insert_or_assign(dst,std::move(ref));
+    }
+    void publish(const std::string& dest,Ref value){if(!value)throw std::runtime_error("empty data reference");put_ref(dest,std::move(value));}
+    // Logical bytes for a shared immutable packet, including nested records.
+    static size_t payload_bytes(const Ref& value){
+        std::set<const Value*> seen;size_t bytes=0;
+        auto visit=[&](auto&& self,const Ref& ref)->void{
+            if(!seen.insert(ref.get()).second)return;
+            bytes+=sizeof(Value);
+            std::visit([&](const auto& x){using T=std::decay_t<decltype(x)>;
+                if constexpr(std::is_same_v<T,std::string>||std::is_same_v<T,Buffer>)bytes+=x.size();
+                else if constexpr(std::is_same_v<T,Field>||std::is_same_v<T,FloatField>)bytes+=x.cells.size()*8;
+                else if constexpr(std::is_same_v<T,Record>)for(const auto& item:x){bytes+=item.first.size()+sizeof(Ref);self(self,item.second);}
+            },ref->data);
+        };
+        if(!value)throw std::runtime_error("empty data reference");
+        visit(visit,value);return bytes;
+    }
     void drop(const std::string& n){if(!values.erase(n))throw std::runtime_error("unknown data");}
     enum class Arithmetic {Add,Sub,Mul,Div};
     static Arithmetic arithmetic_op(const std::string& op){

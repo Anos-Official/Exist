@@ -1,0 +1,13 @@
+Modifier deliveries=2
+reclaimed 0 nodes; live 9
+Modifier deliveries=2
+output size=3 [Done(A), Done(B), Done(C)]
+restored size=3 [Done(A), Done(B), Done(C)]
+buffer bytes=3
+Done(A)
+batch items=8192 unique=1 matched=8192 tiles=0 native_calls=0 new_native_chunks=0
+modifiers automatic=on
+Worker jobs=2 items=8195 broadcasts=1
+Banker keys=1 bytes=12 writes=1 reads=1 hits=1 misses=1
+Porter transfers=3 logical_bytes=83
+Director pending=0 delivered=4 emitted=1

@@ -782,6 +782,7 @@ struct Slots {
 #include "targets.hpp"
 #include "gpu_rules.hpp"
 #include "inspect.hpp"
+#include "modifiers.hpp"
 void check(bool ok,const char* name){if(!ok)throw std::runtime_error(std::string("FAIL: ")+name);std::cout<<"PASS: "<<name<<'\n';}
 // Compile a Turing transition. The two lists store nearest cells first.
 void transition(Engine& e,const std::string& q,const std::string& read,const std::string& next,const std::string& write,char direction){
@@ -1043,6 +1044,7 @@ void chain_benchmark(size_t repeats){
 #include "feature091_tests.hpp"
 #include "feature092_tests.hpp"
 #include "perf10_tests.hpp"
+#include "modifier_tests.hpp"
 // Text input: rule <pattern> => <replacement>, run <ground term>.
 struct ModuleAccess{
     std::map<std::string,std::set<std::string>> exports,hidden;
@@ -1193,7 +1195,7 @@ void run_file(const std::string& path,Backend backend=Backend::Adaptive,std::opt
         else if(command=="batchapply"){
             auto name=p.name(),dest=name;p.ws();
             if(p.pos<p.line.size()&&p.line[p.pos]!='#'){if(p.name()!="into")throw std::runtime_error("expected into");dest=p.name();}
-            p.end();batches.apply(name,dest,frontier.pool().lanes);std::cout<<batches.stats()<<'\n';
+            p.end();ext.modifiers.batch(name,dest);std::cout<<batches.stats()<<'\n';
         }
         else if(command=="batchpush"||command=="batchpushslot"){
             auto name=p.name();auto item=command=="batchpush"?p.ground(p.expr()):slots.get(p.name());p.end();batches.push(name,item);
@@ -1275,6 +1277,6 @@ int main(int argc,char** argv){try{
         }
     }
     if(argc>2)throw std::runtime_error("usage: exa [benchmark_count|--test|--run file|--adaptive file|--native file|--bytecode file|--interpret file] [--allow-files ROOT] [--allow-loopback PORT] [--adapter NAME PATH]");
-    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();feature092_tests();perf10_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
-    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);adaptive_benchmark(n);
+    demos();differential_tests();performance_tests();scheduler_tests();concurrency_tests();parallel_tests();batch_tests();adaptive_tests();feature09_tests();feature091_tests();feature092_tests();perf10_tests();modifier_tests();if(argc==2&&std::string(argv[1])=="--test")return 0;
+    size_t n=argc==2?std::stoull(argv[1]):1000000;if(n<1||n>20000000)throw std::runtime_error("benchmark count must be 1..20000000");benchmark(n);stack_benchmark(std::min<size_t>(n,100000));chain_benchmark(std::min<size_t>(n,20000));scheduler_benchmark(n);concurrency_benchmark(n);parallel_benchmark(n);batch_benchmark(n);adaptive_benchmark(n);modifier_benchmark();
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -241,147 +241,183 @@ PASS: deep rule discrimination preserves priority, intermediate guards and batch
 PASS: deep path plans invalidate safely after registration
 PASS: deep rule discrimination preserves priority, intermediate guards and batch equivalence
 PASS: deep path plans invalidate safely after registration
+PASS: Modifiers lazily created by adaptive controller
+PASS: adaptive controller delegates large batches to Worker
+PASS: Banker and Porter share batch snapshots with copy-on-write
+PASS: Porter transfers immutable typed value without copying payload
+PASS: Porter destination is isolated from source replacement
+PASS: Banker retains immutable typed data
+PASS: Banker memoizes exact immutable transformations
+PASS: Banker weak memo invalidates at GC
+PASS: Banker caches no-match identity
+PASS: Banker memo invalidates after rule registration
+PASS: Banker snapshots retain arena roots
+PASS: Porter rejects unvalidated invalid batch snapshot
+PASS: Worker automatically delegates checked integer and SIMD Fields
+PASS: controller can disable automatic delegation without changing results
+PASS: Director bounded pump retains queued continuation
+PASS: Director routes Worker to Banker to Porter in order
+PASS: Director forwards shared result without copying payload
+PASS: Director cyclic route respects delivery budget
+PASS: Director route replacement resumes pending event
+PASS: failed Worker packet remains queued without publication
+PASS: Director recovers failed event after rerouting
+PASS: Banker bounded storage preserves old entries after budget failure
+PASS: Director missing destination rejects before consuming payload
+PASS: Director backpressure rejects queue overflow
+PASS: Director queue publishes first event FIFO
+PASS: Director cancellation releases queued payload
+PASS: Director does not provision unused Worker
+PASS: Banker releases named storage
 PASS: compiled kernel agrees for all 8 inputs
 
 Benchmark: 1000000 independent Rule 110 cell transitions, 7 runs, ms
-Input and root construction excluded; rule load/compile: 8.592 us; specialization setup: 1.867 us
+Input and root construction excluded; rule load/compile: 8.744 us; specialization setup: 2.023 us
 Checksum: 625990; node size: 20 bytes; arena nodes: 10
-        EXA interpreted median=46.423 min=45.258 max=48.841
-           EXA bytecode median=42.794 min=41.947 max=44.674
-         EXA native JIT median=46.285 min=45.342 max=47.071
-  EXA adaptive dispatch median=13.938 min=13.652 max=14.248
-        EXA specialized median=0.351 min=0.337 max=0.550
-       Native C++ logic median=0.191 min=0.189 max=0.391
-         Native C++ LUT median=0.471 min=0.429 max=0.554
+        EXA interpreted median=47.873 min=46.035 max=52.810
+           EXA bytecode median=43.339 min=41.976 max=44.681
+         EXA native JIT median=48.011 min=47.389 max=51.450
+  EXA adaptive dispatch median=13.780 min=13.606 max=15.199
+        EXA specialized median=0.348 min=0.337 max=0.426
+       Native C++ logic median=0.190 min=0.188 max=0.211
+         Native C++ LUT median=0.439 min=0.429 max=0.470
 Native generated functions: 8; code bytes: 1736; native calls: 7999496; proven constant hits: 8000008
 
 Stateful benchmark: 100000 stack transactions, 35 rules, 7 runs, ms
 Same push/pop sequence and rolling checksum; term construction, adaptive compilation and periodic GC included.
 Checksum: 12992634988944284953
-   EXA interpreted + GC median=11.559 min=10.981 max=11.828
-    setup median=33.901 us; arena slots=2626; live=1700; slot storage=52520 bytes
-      EXA bytecode + GC median=9.462 min=9.334 max=9.886
-    setup median=34.544 us; arena slots=2626; live=1700; slot storage=52520 bytes
-     EXA bytecode no GC median=11.694 min=11.078 max=13.865
-    setup median=31.125 us; arena slots=250011; live=250011; slot storage=5000220 bytes
-        EXA native + GC median=8.882 min=8.556 max=9.880
-    setup median=35.358 us; arena slots=2128; live=1241; slot storage=42560 bytes; native functions=2; code bytes=588; native calls=99874; hot record hits=59482; grouped calls=0
- EXA projected bytecode median=5.978 min=5.903 max=6.341
-    setup median=32.825 us; arena slots=578; live=356; slot storage=11560 bytes
-   EXA projected native median=3.719 min=3.595 max=4.024
-    setup median=30.369 us; arena slots=379; live=175; slot storage=7580 bytes; native functions=1; code bytes=548; native calls=99937; hot record hits=22618; grouped calls=99937
-       Native C++ stack median=0.418 min=0.402 max=0.422
-    setup median=0.046 us
+   EXA interpreted + GC median=11.490 min=11.265 max=11.852
+    setup median=31.033 us; arena slots=2626; live=1700; slot storage=52520 bytes
+      EXA bytecode + GC median=9.338 min=9.222 max=11.193
+    setup median=34.729 us; arena slots=2626; live=1700; slot storage=52520 bytes
+     EXA bytecode no GC median=11.699 min=11.294 max=20.374
+    setup median=29.373 us; arena slots=250011; live=250011; slot storage=5000220 bytes
+        EXA native + GC median=8.760 min=8.594 max=9.619
+    setup median=33.226 us; arena slots=2128; live=1241; slot storage=42560 bytes; native functions=2; code bytes=588; native calls=99874; hot record hits=59482; grouped calls=0
+ EXA projected bytecode median=6.151 min=5.834 max=7.775
+    setup median=31.637 us; arena slots=578; live=356; slot storage=11560 bytes
+   EXA projected native median=3.667 min=3.559 max=4.165
+    setup median=34.647 us; arena slots=379; live=175; slot storage=7580 bytes; native functions=1; code bytes=548; native calls=99937; hot record hits=22618; grouped calls=99937
+       Native C++ stack median=0.418 min=0.397 max=0.426
+    setup median=0.043 us
 
 Chain benchmark: 20000 normalizations of a 32-rule terminating chain, hot cache
-           EXA bytecode median=21.695 min=21.291 max=23.638
-              EXA fused median=0.089 min=0.086 max=0.192
+           EXA bytecode median=21.813 min=21.370 max=22.688
+              EXA fused median=0.092 min=0.088 max=0.107
 Logical fused steps: 5120000
 
 Frontier benchmark: 2048 parked continuations, 256 publications (sparse), seven runs, ms
-       Full waiter scan median=4.283 min=2.763 max=5.071
-    setup median=1.248 ms; watcher visits=491648; actual turns=256; wakes=256; checksum=32896
-       Indexed frontier median=0.096 min=0.093 max=0.100
-    setup median=1.237 ms; watcher visits=256; actual turns=256; wakes=256; checksum=32896
+       Full waiter scan median=2.933 min=2.680 max=3.353
+    setup median=1.006 ms; watcher visits=491648; actual turns=256; wakes=256; checksum=32896
+       Indexed frontier median=0.101 min=0.098 max=0.137
+    setup median=1.172 ms; watcher visits=256; actual turns=256; wakes=256; checksum=32896
 
 Frontier benchmark: 2048 parked continuations, 1 publications (dense), seven runs, ms
-       Full waiter scan median=0.315 min=0.280 max=0.816
-    setup median=0.573 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
-       Indexed frontier median=0.325 min=0.319 max=0.562
-    setup median=0.686 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
+       Full waiter scan median=0.310 min=0.290 max=0.397
+    setup median=0.582 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
+       Indexed frontier median=0.301 min=0.297 max=0.420
+    setup median=0.692 ms; watcher visits=2048; actual turns=2048; wakes=2048; checksum=2098176
 
 Strand benchmark: 128 independent deep structural comparisons; 7 runs, ms, includes worker startup
-            1 worker(s) median=0.029 min=0.029 max=0.225
+            1 worker(s) median=0.028 min=0.028 max=0.030
     waves=0; checksum=8256
-            2 worker(s) median=0.185 min=0.148 max=0.315
+            2 worker(s) median=0.149 min=0.140 max=0.267
     waves=4; checksum=8256
-            4 worker(s) median=0.197 min=0.144 max=0.298
+            4 worker(s) median=0.236 min=0.175 max=3.190
     waves=2; checksum=8256
 
 Native Strand benchmark: 4096 tasks, 128 ordered rules, 7 runs (ms); generation separate from execution
-       Bytecode 2 lanes median=5.043 min=4.752 max=5.820
+       Bytecode 2 lanes median=5.074 min=4.933 max=5.363
     generation median=0.000 ms; native calls=0; checksum=8390656
-       Bytecode 4 lanes median=4.510 min=3.838 max=5.181
+       Bytecode 4 lanes median=4.370 min=4.020 max=5.728
     generation median=0.000 ms; native calls=0; checksum=8390656
-         Native 2 lanes median=2.413 min=2.111 max=2.959
-    generation median=0.071 ms; native calls=32768; checksum=8390656
-         Native 4 lanes median=3.610 min=3.082 max=4.021
-    generation median=0.100 ms; native calls=32768; checksum=8390656
+         Native 2 lanes median=2.326 min=2.157 max=3.079
+    generation median=0.067 ms; native calls=32768; checksum=8390656
+         Native 4 lanes median=3.722 min=3.156 max=4.071
+    generation median=0.106 ms; native calls=32768; checksum=8390656
 Native rule generation only: 128 rules, 7 runs (ms)
-              1 lane(s) median=0.059 min=0.054 max=0.074
-              2 lane(s) median=0.049 min=0.048 max=0.064
-              4 lane(s) median=0.084 min=0.082 max=0.120
+              1 lane(s) median=0.060 min=0.052 max=0.064
+              2 lane(s) median=0.059 min=0.047 max=0.070
+              4 lane(s) median=0.075 min=0.065 max=0.211
 Native rule generation only: 2048 deeper rules, 7 runs (ms)
-              1 lane(s) median=4.677 min=3.496 max=19.761
-              2 lane(s) median=2.599 min=2.382 max=4.172
-              4 lane(s) median=2.060 min=1.823 max=2.357
+              1 lane(s) median=3.584 min=3.389 max=4.836
+              2 lane(s) median=2.448 min=2.193 max=3.422
+              4 lane(s) median=1.874 min=1.771 max=2.372
 
 Parallel Depth benchmark: absent goal, 349525 structural occurrences, 7 runs (ms), pool warmed
-              1 lane(s) median=1.603 min=1.495 max=1.723
+              1 lane(s) median=1.544 min=1.524 max=1.655
     logical visits=349525; parallel branches=0; speculative visits=0
-              2 lane(s) median=1.537 min=1.499 max=1.733
+              2 lane(s) median=0.813 min=0.787 max=0.867
     logical visits=349525; parallel branches=4; speculative visits=349524
-              4 lane(s) median=0.824 min=0.819 max=1.219
+              4 lane(s) median=0.859 min=0.763 max=0.894
     logical visits=349525; parallel branches=4; speculative visits=349524
 
 Generative Depth benchmark: absent goal, 21845 generated states, 7 runs (ms), pool warmed
-              1 lane(s) median=2.584 min=2.505 max=2.875
-              2 lane(s) median=1.434 min=1.357 max=1.518
-              4 lane(s) median=0.727 min=0.672 max=0.911
+              1 lane(s) median=2.557 min=2.509 max=2.727
+              2 lane(s) median=1.154 min=1.062 max=1.626
+              4 lane(s) median=0.730 min=0.692 max=0.888
 
 Batch benchmark: 100000 distinct handles; 64 ordered rules, 7 runs (ms)
-          Scalar native median=4.565 min=4.371 max=4.749
-    warmup median=0.534 ms; unique work=100000; native calls=100000; checksum=3250000
-  Batch bytecode 1 lane median=3.802 min=3.572 max=4.700
-    warmup median=0.044 ms; unique work=100000; native calls=0; checksum=3250000
-    Batch native 1 lane median=3.148 min=2.818 max=3.471
-    warmup median=0.104 ms; unique work=100000; native calls=100000; checksum=3250000
-   Batch native 2 lanes median=3.352 min=3.073 max=3.568
-    warmup median=0.149 ms; unique work=100000; native calls=100000; checksum=3250000
-   Batch native 4 lanes median=3.829 min=3.403 max=4.085
-    warmup median=0.198 ms; unique work=100000; native calls=100000; checksum=3250000
+          Scalar native median=4.320 min=3.938 max=4.777
+    warmup median=0.507 ms; unique work=100000; native calls=100000; checksum=3250000
+  Batch bytecode 1 lane median=3.769 min=3.421 max=5.751
+    warmup median=0.046 ms; unique work=100000; native calls=0; checksum=3250000
+    Batch native 1 lane median=3.053 min=2.834 max=3.244
+    warmup median=0.095 ms; unique work=100000; native calls=100000; checksum=3250000
+   Batch native 2 lanes median=3.125 min=2.996 max=3.341
+    warmup median=0.118 ms; unique work=100000; native calls=100000; checksum=3250000
+   Batch native 4 lanes median=3.619 min=3.324 max=3.824
+    warmup median=0.154 ms; unique work=100000; native calls=100000; checksum=3250000
 
 Batch benchmark: 100000 repeated handles (64 unique); 64 ordered rules, 7 runs (ms)
-          Scalar native median=4.458 min=4.330 max=4.906
-    warmup median=0.514 ms; unique work=100000; native calls=100000; checksum=3250000
-  Batch bytecode 1 lane median=0.332 min=0.312 max=0.479
-    warmup median=0.023 ms; unique work=64; native calls=0; checksum=3250000
-    Batch native 1 lane median=0.325 min=0.318 max=0.400
-    warmup median=0.072 ms; unique work=64; native calls=64; checksum=3250000
-   Batch native 2 lanes median=0.323 min=0.321 max=0.426
-    warmup median=0.099 ms; unique work=64; native calls=64; checksum=3250000
-   Batch native 4 lanes median=0.357 min=0.319 max=0.362
-    warmup median=0.122 ms; unique work=64; native calls=64; checksum=3250000
+          Scalar native median=4.059 min=3.968 max=4.310
+    warmup median=0.506 ms; unique work=100000; native calls=100000; checksum=3250000
+  Batch bytecode 1 lane median=0.333 min=0.313 max=0.352
+    warmup median=0.024 ms; unique work=64; native calls=0; checksum=3250000
+    Batch native 1 lane median=0.328 min=0.318 max=0.382
+    warmup median=0.074 ms; unique work=64; native calls=64; checksum=3250000
+   Batch native 2 lanes median=0.337 min=0.321 max=0.381
+    warmup median=0.091 ms; unique work=64; native calls=64; checksum=3250000
+   Batch native 4 lanes median=0.339 min=0.328 max=0.397
+    warmup median=0.125 ms; unique work=64; native calls=64; checksum=3250000
 
 Batch benchmark: 100000 distinct handles, single capture-only rule, 7 runs (ms)
-          Scalar native median=2.288 min=2.262 max=2.481
-    Batch native 1 lane median=1.167 min=1.105 max=1.433
-   Batch native 4 lanes median=1.604 min=1.500 max=1.748
+          Scalar native median=2.314 min=2.251 max=2.397
+    Batch native 1 lane median=1.236 min=1.072 max=1.523
+   Batch native 4 lanes median=1.615 min=1.435 max=1.908
 
 Adaptive batch benchmark: 100000 distinct handles; 64 rules, 16 learning rounds + 7 timed rounds (ms)
-  Forced native 4 lanes median=3.454 min=3.163 max=3.934
-               Adaptive median=2.866 min=2.791 max=3.125
+  Forced native 4 lanes median=3.396 min=3.338 max=3.865
+               Adaptive median=4.665 min=2.906 max=17.375
+adaptive observations=23 explorations=6 invalidations=0
+  batch last=bytecode bytecode=4 native=13 bytecode2=2 bytecode4=1 native2=2 native4=1
+
+Adaptive light batch: 100000 distinct capture-only inputs; 16 learning + 7 timed rounds (ms)
+  Forced native 4 lanes median=1.616 min=1.484 max=1.951
+               Adaptive median=1.107 min=1.081 max=1.148
 adaptive observations=23 explorations=6 invalidations=0
   batch last=native bytecode=2 native=16 bytecode2=2 bytecode4=1 native2=1 native4=1
 
-Adaptive light batch: 100000 distinct capture-only inputs; 16 learning + 7 timed rounds (ms)
-  Forced native 4 lanes median=1.440 min=1.389 max=10.048
-               Adaptive median=1.212 min=1.175 max=1.587
-adaptive observations=23 explorations=6 invalidations=0
-  batch last=bytecode bytecode=6 native=12 bytecode2=2 bytecode4=1 native2=1 native4=1
-
 Adaptive Strand: 512 two-item cheap waves, 7 runs (ms)
-  Forced native 4 lanes median=17.416 min=14.854 max=21.568
+  Forced native 4 lanes median=15.725 min=13.932 max=21.813
     parallel barriers=512
-               Adaptive median=0.146 min=0.124 max=0.352
+               Adaptive median=0.113 min=0.097 max=0.154
     parallel barriers=0
 
 Adaptive Depth: 512 small searches (3 visits each), 7 runs (ms)
-  Forced native 4 lanes median=16.523 min=15.594 max=17.728
+  Forced native 4 lanes median=14.765 min=11.881 max=15.250
     parallel splits=512
-               Adaptive median=0.029 min=0.029 max=0.989
+               Adaptive median=0.029 min=0.029 max=0.039
     parallel splits=0
 
 Adaptive scalar: 100000 capture-only rewrites, 7 runs (ms)
-          Forced native median=2.180 min=2.087 max=2.714
-               Adaptive median=1.731 min=1.702 max=1.836
+          Forced native median=2.204 min=2.098 max=2.398
+               Adaptive median=1.737 min=1.668 max=1.910
+
+Modifier benchmark: 100000 repeated handles, 200000 unrelated arena nodes, 7 runs (ms)
+          Generic batch median=0.352 min=0.338 max=0.383
+       Worker broadcast median=0.029 min=0.029 max=0.038
+
+Porter benchmark: 1 MB immutable buffer, 7 runs (ms), deep copy vs sharing
+              Deep copy median=0.060 min=0.051 max=0.451
+           Porter share median=0.000 min=0.000 max=0.001
